@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}Chyba{% endblock %}
+{% block content %}
+<h1>Nepodarilo sa</h1>
+<p class="msg error" role="alert">{{ text }}</p>
+<p><a href="/">&larr; Späť na zoznam</a></p>
+{% endblock %}

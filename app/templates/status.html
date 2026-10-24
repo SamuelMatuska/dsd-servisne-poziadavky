@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% set active = 'status' %}
+{% block title %}Stav uzlov{% endblock %}
+{% block content %}
+<h1>Stav uzlov</h1>
+<p class="hint">Údaje o ostatných uzloch si tento uzol pýta naraz (limit 1 s); uzol, ktorý neodpovie, je offline.
+  Panel sa obnovuje každé 3 sekundy. Rozdielny manifest_hash počas replikácie býva krátko normálny.</p>
+
+<form method="post" action="/status/sync" class="sync-form">
+  <button type="submit" class="primary">Synchronizovať teraz</button>
+</form>
+<div id="sprava" aria-live="polite">
+  {% for m in messages %}
+    <p class="msg {{ m.kind }}" {% if m.kind == 'error' %}role="alert"{% endif %}>{{ m.text }}
+      {% if m.detail %}<small class="detail">{{ m.detail }}</small>{% endif %}</p>
+  {% endfor %}
+</div>
+
+<div id="panel" data-refresh="/status?partial=1">
+  {% include "_panel.html" %}
+</div>
+{% endblock %}

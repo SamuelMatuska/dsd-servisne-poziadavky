@@ -44,8 +44,8 @@ def _enqueue(conn, ticket: dict, op_type: str) -> str:
     return op_id
 
 
-def _save(conn, ticket: dict) -> None:
-    """INSERT nového záznamu alebo UPDATE existujúceho podľa id."""
+def upsert_ticket(conn, ticket: dict) -> None:
+    """INSERT nového záznamu alebo UPDATE existujúceho podľa id (používa aj replikácia pri príjme operácie)."""
     conn.execute(
         f"""INSERT INTO tickets ({COLUMNS}) VALUES
             (%(id)s, %(origin_node)s, %(title)s, %(description)s, %(priority)s, %(status)s,
@@ -97,7 +97,7 @@ def create_ticket(conn, data: dict) -> dict:
     }
     _seal(ticket)
     with conn.transaction():
-        _save(conn, ticket)
+        upsert_ticket(conn, ticket)
         _enqueue(conn, ticket, "CREATE")
     return ticket_to_dict(ticket)
 
@@ -112,7 +112,7 @@ def update_ticket(conn, ticket_id: str, data: dict) -> dict:
         ticket["version"] += 1
         ticket["updated_at"] = _now()
         _seal(ticket)
-        _save(conn, ticket)
+        upsert_ticket(conn, ticket)
         _enqueue(conn, ticket, "UPDATE")
     return ticket_to_dict(ticket)
 
@@ -125,6 +125,6 @@ def delete_ticket(conn, ticket_id: str) -> dict:
         ticket["version"] += 1
         ticket["updated_at"] = _now()
         _seal(ticket)
-        _save(conn, ticket)
+        upsert_ticket(conn, ticket)
         _enqueue(conn, ticket, "DELETE")
     return ticket_to_dict(ticket)

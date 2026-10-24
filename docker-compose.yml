@@ -1,4 +1,5 @@
 # 3 uzly (A, B, C) z rovnakého obrazu. Každý uzol = db (PostgreSQL) + api (FastAPI).
+# Dozzle = webové zobrazenie logov všetkých kontajnerov (http://localhost:9999).
 # Worker = rovnaký obraz, príkaz `python -m app.worker` (odosiela čakajúce operácie peerom).
 #
 # Siete:
@@ -145,6 +146,16 @@ services:
     networks:
       net_c: {gw_priority: 10}  # brána a publikované porty idú cez internú sieť uzla
       cluster:
+
+  # ---------- centralizované logy ----------
+  # Dozzle zobrazuje logy všetkých kontajnerov (api aj worker všetkých uzlov) na jednom mieste.
+  # Číta ich cez Docker socket (len na čítanie). Host port 9999 (8080 býva obsadený).
+  dozzle:
+    image: amir20/dozzle:v11.3.5
+    restart: unless-stopped
+    ports: ["9999:8080"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
 
 volumes:
   db_a:

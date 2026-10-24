@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% set active = 'tickets' %}
+{% block content %}
+<h1>Nová požiadavka</h1>
+{% if error %}<p class="msg error" role="alert">{{ error }}</p>{% endif %}
+<form method="post" action="/tickets" class="card form-grid">
+  <div class="f-title">
+    <label for="title">Názov</label>
+    <input id="title" name="title" required maxlength="200" autocomplete="off" value="{{ form.title or '' }}">
+  </div>
+  <div>
+    <label for="priority">Priorita</label>
+    <select id="priority" name="priority">
+      {% for key, label in priorities.items() %}
+        <option value="{{ key }}" {% if (form.priority or 'stredna') == key %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div>
+    <label for="assignee">Pridelené komu</label>
+    <input id="assignee" name="assignee" maxlength="100" autocomplete="off" value="{{ form.assignee or '' }}">
+  </div>
+  <div class="f-wide">
+    <label for="description">Popis</label>
+    <textarea id="description" name="description" rows="3" maxlength="5000">{{ form.description or '' }}</textarea>
+  </div>
+  <div class="f-wide"><button type="submit" class="primary">Vytvoriť požiadavku</button></div>
+</form>
+
+<h2>Požiadavky <span class="count">({{ tickets|length }})</span></h2>
+<p class="hint">Zoznam sa obnovuje sám každé 3 sekundy, takže požiadavky z iných uzlov sa objavia bez načítania stránky.</p>
+<div id="zoznam" data-refresh="/?partial=1">
+  {% include "_list.html" %}
+</div>
+{% endblock %}

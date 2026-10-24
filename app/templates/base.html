@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="sk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>{% block title %}Požiadavky{% endblock %} · uzol {{ node }}</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body data-node="{{ node }}">
+  <a class="skip" href="#obsah">Preskočiť na obsah</a>
+  <header class="top">
+    <div class="wrap top-row">
+      <p class="brand"><span class="node-mark" aria-hidden="true">{{ node }}</span>
+        <span>Servisné požiadavky <small>uzol {{ node }}</small></span></p>
+      <nav aria-label="Hlavná navigácia">
+        <a href="/" {% if active == 'tickets' %}aria-current="page"{% endif %}>Požiadavky</a>
+        <a href="/status" {% if active == 'status' %}aria-current="page"{% endif %}>Stav uzlov</a>
+        <a href="http://{{ request.url.hostname }}:9999/" target="_blank" rel="noopener">Logy (Dozzle)</a>
+      </nav>
+    </div>
+  </header>
+  <main id="obsah" class="wrap">
+    {% block content %}{% endblock %}
+  </main>
+  <footer class="wrap foot">
+    <p>Otvoriť iný uzol:
+      {% for n, port in (("A", 8001), ("B", 8002), ("C", 8003)) %}
+        <a href="http://{{ request.url.hostname }}:{{ port }}/"><span class="dot" data-node="{{ n }}"></span>{{ n }}</a>
+      {% endfor %}
+    </p>
+  </footer>
+</body>
+</html>

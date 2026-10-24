@@ -40,7 +40,8 @@ def main() -> None:
         now = time.monotonic()
         ready = [p for p in config.PEERS if due[p] <= now]
         try:
-            for r in replication.sync_all(only=ready) if ready else []:
+            outcome = replication.sync_all(only=ready) if ready else {"results": []}
+            for r in outcome["results"]:  # ak sync už beží (napr. z /api/sync), nič sa nevracia a skúsime znova o chvíľu
                 log_result(r)
                 delay[r["peer"]] = next_delay(delay[r["peer"]], r["ok"])
                 due[r["peer"]] = time.monotonic() + delay[r["peer"]]

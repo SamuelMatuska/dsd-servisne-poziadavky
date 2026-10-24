@@ -1,41 +1,23 @@
 """FastAPI aplikácia uzla: lokálne CRUD API, manifest a health check."""
 import logging
 from contextlib import asynccontextmanager
-from typing import Annotated, Literal
+from pathlib import Path
+from typing import Annotated
 from uuid import UUID
 
 import secrets
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, StringConstraints
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
-from app import config, replication, tickets
+from app import config, replication, tickets, web
 from app.db import init_schema, pool
 from app.integrity import build_manifest
+from app.schemas import TicketCreate, TicketUpdate
 
 logging.basicConfig(level=logging.INFO, format='{"time":"%(asctime)s","level":"%(levelname)s","logger":"%(name)s","msg":"%(message)s"}')
-
-Priority = Literal["nizka", "stredna", "vysoka"]
-Status = Literal["nova", "riesi_sa", "vyriesena"]
-Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
-
-
-class TicketCreate(BaseModel):
-    title: Title
-    description: str = Field(default="", max_length=5000)
-    priority: Priority = "stredna"
-    status: Status = "nova"
-    assignee: str = Field(default="", max_length=100)
-
-
-class TicketUpdate(BaseModel):
-    """Čiastočná úprava: pošlú sa len polia, ktoré sa menia."""
-    title: Title | None = None
-    description: str | None = Field(default=None, max_length=5000)
-    priority: Priority | None = None
-    status: Status | None = None
-    assignee: str | None = Field(default=None, max_length=100)
 
 
 @asynccontextmanager
@@ -46,6 +28,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title=f"Servisné požiadavky – uzol {config.NODE_ID}", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
+app.include_router(web.router)  # HTML rozhranie (/, /tickets, /status)
 
 
 @app.get("/health")
@@ -117,7 +101,7 @@ def manifest():
 
 
 class ReplicateBody(BaseModel):
-    ops: list[dict]
+    ops: list[dict] = Field(max_length=500)  # horný limit: príjemca nespracúva neobmedzené dávky
 
 
 @app.post("/internal/replicate")
@@ -133,8 +117,11 @@ def replicate(body: ReplicateBody, x_node_token: Annotated[str | None, Header()]
 def sync_now():
     """Manuálna synchronizácia: okamžitý push všetkým peerom. Ak peer nie je dostupný a čakajú preň
     operácie, vrátime 503 – operácie ostávajú v outboxe a doručia sa neskôr (bezpečné zlyhanie)."""
-    results = replication.sync_all()
-    failed = [r["peer"] for r in results if not r["ok"] and r["pending"] > 0]
+    outcome = replication.sync_all()
+    if outcome["already_running"]:
+        return JSONResponse({"detail": "Synchronizácia už beží", **outcome}, status_code=409)
+    results = outcome["results"]
+    failed = [r["peer"] for r in results if not r["ok"]]
     if failed:
         return JSONResponse({"detail": f"Uzly nedostupné, operácie ostávajú vo fronte: {', '.join(failed)}",
                              "results": results}, status_code=503)
@@ -142,5 +129,5 @@ def sync_now():
 
 
 @app.get("/api/status")
-def status():
-    return replication.node_status()
+def status(quick: bool = False):
+    return replication.node_status(check_peers=not quick)

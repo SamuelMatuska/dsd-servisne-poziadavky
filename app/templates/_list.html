@@ -1,0 +1,26 @@
+{# Fragment so zoznamom požiadaviek – vkladá sa do index.html a obnovuje sa samostatne (partial=1). #}
+{% if tickets %}
+  <div class="table-wrap">
+    <table>
+      <caption class="sr">Zoznam požiadaviek</caption>
+      <thead>
+        <tr><th scope="col">Názov</th><th scope="col">Uzol</th><th scope="col">Priorita</th><th scope="col">Stav</th>
+            <th scope="col" class="opt">Pridelené</th><th scope="col" class="opt">Zmenené</th></tr>
+      </thead>
+      <tbody>
+        {% for t in tickets %}
+        <tr>
+          <th scope="row" class="title"><a href="/tickets/{{ t.id }}">{{ t.title }}</a></th>
+          <td><span class="origin"><span class="dot" data-node="{{ t.origin_node }}"></span>{{ t.origin_node }}</span></td>
+          <td class="prio-{{ t.priority }}">{{ priorities[t.priority] }}</td>
+          <td><span class="tag st-{{ t.status }}">{{ statuses[t.status] }}</span></td>
+          <td class="opt">{{ t.assignee or "–" }}</td>
+          <td class="opt num">{{ t.updated_at|time }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+{% else %}
+  <p class="empty">Zatiaľ tu nie je žiadna požiadavka. Vytvor prvú vo formulári vyššie.</p>
+{% endif %}

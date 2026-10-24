@@ -4,6 +4,7 @@ Princíp: každá zmena sa najprv bezpečne uloží do outboxu (v tej istej tran
 Odosielateľ ju posiela peerom, kým nedostane potvrdenie (ack). Príjemca si pamätá spracované op_id
 v inboxe, takže opakované doručenie nespôsobí duplicitu. Takto uzly konvergujú aj po výpadku."""
 import logging
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 
@@ -42,7 +43,7 @@ def _apply_one(conn, op: dict) -> None:
     # Prijmeme len novšiu verziu; staršia znamená, že operácie prišli v nesprávnom poradí.
     applied = local is None or payload["version"] > local["version"]
     if applied:
-        tickets._save(conn, payload)
+        tickets.upsert_ticket(conn, payload)
     conn.execute(
         "INSERT INTO inbox (op_id, source_node, op_type, ticket_id, applied) VALUES (%s, %s, %s, %s, %s)",
         (op["op_id"], op["source_node"], op["op_type"], op["ticket_id"], applied),
@@ -145,19 +146,39 @@ def push_to_peer(peer: str, url: str) -> dict:
             "pending": pending, "error": error}
 
 
-def sync_all(only: list[str] | None = None) -> list[dict]:
-    """Pošle čakajúce operácie všetkým peerom (alebo len vybraným). Zámok zabráni súbehu workera a /api/sync.
-    Chyba jedného peera neblokuje ostatných."""
+def _pending_or_none(peer: str) -> int | None:
+    """Počet čakajúcich operácií pre peera; None, ak ho nevieme zistiť (napr. databáza práve zlyhala)."""
+    try:
+        with pool.connection() as conn:
+            return pending_counts(conn).get(peer, 0)
+    except Exception:
+        return None
+
+
+def sync_all(only: list[str] | None = None) -> dict:
+    """Pošle čakajúce operácie všetkým peerom (alebo len vybraným).
+
+    Zámok (pg_try_advisory_lock) zabráni súbehu workera a /api/sync, aby sa tá istá dávka neposlala naraz.
+    Používame NEčakajúci variant: ak synchronizácia už beží, hneď to oznámime a nedržíme spojenie z poolu
+    (opakované klikanie na tlačidlo tak nevyčerpá pool). Chyba jedného peera neblokuje ostatných.
+    Vráti {"already_running": bool, "results": [výsledok per peer]}."""
     results = []
     with pool.connection() as lock_conn:
-        lock_conn.execute("SELECT pg_advisory_lock(%s)", (SYNC_LOCK,))
+        if not lock_conn.execute("SELECT pg_try_advisory_lock(%s) AS ok", (SYNC_LOCK,)).fetchone()["ok"]:
+            return {"already_running": True, "results": []}
         try:
             for peer, url in config.PEERS.items():
-                if only is None or peer in only:
+                if only is not None and peer not in only:
+                    continue
+                try:
                     results.append(push_to_peer(peer, url))
+                except Exception as exc:  # chyba DB, nečakaná odpoveď... nesmie zastaviť ostatných peerov
+                    log.error("synchronizácia s uzlom %s zlyhala: %s", peer, exc)
+                    results.append({"peer": peer, "ok": False, "sent": 0, "acked": 0,
+                                    "pending": _pending_or_none(peer), "error": f"{type(exc).__name__}: {exc}"})
         finally:
             lock_conn.execute("SELECT pg_advisory_unlock(%s)", (SYNC_LOCK,))
-    return results
+    return {"already_running": False, "results": results}
 
 
 # ---------------------------------------------------------------- stav
@@ -177,14 +198,17 @@ def _last_errors(conn) -> dict[str, str | None]:
     return {r["target_node"]: r["last_error"] for r in rows}
 
 
-def node_status() -> dict:
-    """Stav tohto uzla a jeho peerov pre stavový panel."""
+def node_status(check_peers: bool = True) -> dict:
+    """Stav tohto uzla a jeho peerov pre stavový panel. check_peers=False preskočí kontrolu dostupnosti
+    peerov (rýchla odpoveď, keď sa nás pýta iný uzol a stačia mu naše údaje)."""
     with pool.connection() as conn:
         pending = pending_counts(conn)
         errors = _last_errors(conn)
         manifest = build_manifest(tickets.list_tickets(conn, include_deleted=True))
+    with ThreadPoolExecutor() as ex:  # health checky naraz: offline uzol tak nespomalí panel viac než o 1 s
+        online = dict(zip(config.PEERS, ex.map(_is_online, config.PEERS.values()) if check_peers else []))
     peers = {
-        name: {"url": url, "online": _is_online(url), "pending": pending[name], "last_error": errors.get(name)}
+        name: {"url": url, "online": online.get(name), "pending": pending[name], "last_error": errors.get(name)}
         for name, url in config.PEERS.items()
     }
     return {"node": config.NODE_ID, "peers": peers, "manifest_hash": manifest["manifest_hash"],

@@ -149,3 +149,69 @@ def test_sync_fails_safely_when_peer_down(node_a, node_b, node_c):
     hash_before = manifest_hash(node_a)
     assert node_a.post("/api/sync").status_code == 200
     assert manifest_hash(node_a) == hash_before
+
+
+# ---------------------------------------------------------------- opravy z review (Task 2)
+
+def test_replicate_rejects_more_than_500_ops(node_b):
+    assert replicate(node_b, [{}] * 501).status_code == 422
+    r = replicate(node_b, [{}] * 500)  # na limite: nevalidné operácie sa len nepotvrdia
+    assert r.status_code == 200 and r.json()["acked"] == []
+
+
+def test_sync_when_already_running_returns_quickly_and_keeps_pool(node_a):
+    """Keď synchronizáciu drží iný proces (zámok 42 v DB uzla A), /api/sync nesmie čakať ani držať spojenie z poolu."""
+    holder = subprocess.Popen(
+        ["docker", "compose", "exec", "-T", "node-a-db", "psql", "-U", "tickets", "-d", "tickets", "-c",
+         "SELECT pg_advisory_lock(42); SELECT pg_sleep(5);"],
+        cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        time.sleep(2)  # zámok je držaný
+        started = time.time()
+        for _ in range(15):  # viac pokusov než veľkosť poolu (10): spojenia sa musia vracať
+            r = node_a.post("/api/sync")
+            assert r.status_code == 409 and r.json()["already_running"] is True
+        assert time.time() - started < 4
+        assert node_a.get("/health").status_code == 200
+    finally:
+        holder.wait(timeout=20)  # zámok sa uvoľní skončením session
+    assert node_a.post("/api/sync").status_code == 200
+
+
+class _FakeConn:
+    """Minimálna náhrada spojenia: pg_try_advisory_lock vždy uspeje."""
+    def execute(self, sql, params=()):
+        class Result:
+            def fetchone(self):
+                return {"ok": True}
+        return Result()
+
+
+class _FakePool:
+    def connection(self):
+        class Ctx:
+            def __enter__(self):
+                return _FakeConn()
+
+            def __exit__(self, *exc):
+                return False
+        return Ctx()
+
+
+def test_sync_all_continues_after_unexpected_error(monkeypatch):
+    from app import replication
+
+    def fake_push(peer, url):
+        if peer == "B":
+            raise ValueError("zlá odpoveď peera")  # nie HTTP chyba
+        return {"peer": peer, "ok": True, "sent": 1, "acked": 1, "pending": 0, "error": None}
+
+    monkeypatch.setattr(replication, "pool", _FakePool())
+    monkeypatch.setattr(replication.config, "PEERS", {"B": "http://b", "C": "http://c"})
+    monkeypatch.setattr(replication, "push_to_peer", fake_push)
+    monkeypatch.setattr(replication, "_pending_or_none", lambda peer: 3)
+    outcome = replication.sync_all()
+    by_peer = {r["peer"]: r for r in outcome["results"]}
+    assert outcome["already_running"] is False
+    assert by_peer["B"]["ok"] is False and "zlá odpoveď" in by_peer["B"]["error"] and by_peer["B"]["pending"] == 3
+    assert by_peer["C"]["ok"] is True  # ostatní peeri pokračujú

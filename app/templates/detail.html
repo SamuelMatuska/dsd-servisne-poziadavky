@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% set active = 'tickets' %}
+{% block title %}{{ ticket.title }}{% endblock %}
+{% block content %}
+<p><a href="/">&larr; Späť na zoznam</a></p>
+<h1>{{ ticket.title }}</h1>
+<p class="meta">
+  <span class="origin"><span class="dot" data-node="{{ ticket.origin_node }}"></span>Vytvoril uzol {{ ticket.origin_node }}</span>
+  <span>verzia {{ ticket.version }}</span>
+  <span class="num">zmenené {{ ticket.updated_at|time }}</span>
+</p>
+{% if error %}<p class="msg error" role="alert">{{ error }}</p>{% endif %}
+
+{% if own %}
+<form method="post" action="/tickets/{{ ticket.id }}" class="card form-grid">
+  <div class="f-title">
+    <label for="title">Názov</label>
+    <input id="title" name="title" required maxlength="200" autocomplete="off" value="{{ ticket.title }}">
+  </div>
+  <div>
+    <label for="priority">Priorita</label>
+    <select id="priority" name="priority">
+      {% for key, label in priorities.items() %}
+        <option value="{{ key }}" {% if ticket.priority == key %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div>
+    <label for="status">Stav</label>
+    <select id="status" name="status">
+      {% for key, label in statuses.items() %}
+        <option value="{{ key }}" {% if ticket.status == key %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="f-title">
+    <label for="assignee">Pridelené komu</label>
+    <input id="assignee" name="assignee" maxlength="100" autocomplete="off" value="{{ ticket.assignee }}">
+  </div>
+  <div class="f-wide">
+    <label for="description">Popis</label>
+    <textarea id="description" name="description" rows="5" maxlength="5000">{{ ticket.description }}</textarea>
+  </div>
+  <div class="f-wide actions">
+    <button type="submit" class="primary">Uložiť zmeny</button>
+  </div>
+</form>
+
+<details class="danger-zone">
+  <summary>Zmazať požiadavku</summary>
+  <form method="post" action="/tickets/{{ ticket.id }}/delete">
+    <p>Zmazanie sa prenesie na všetky uzly. Záznam sa označí ako zmazaný, nie fyzicky odstráni.</p>
+    <button type="submit" class="danger">Naozaj zmazať</button>
+  </form>
+</details>
+{% else %}
+<p class="msg info">Upravovať môže len vlastník (uzol {{ ticket.origin_node }}). Túto požiadavku môžeš len čítať.</p>
+<dl class="card readonly">
+  <dt>Priorita</dt><dd class="prio-{{ ticket.priority }}">{{ priorities[ticket.priority] }}</dd>
+  <dt>Stav</dt><dd><span class="tag st-{{ ticket.status }}">{{ statuses[ticket.status] }}</span></dd>
+  <dt>Pridelené komu</dt><dd>{{ ticket.assignee or "–" }}</dd>
+  <dt>Popis</dt><dd class="pre">{{ ticket.description or "–" }}</dd>
+</dl>
+{% endif %}
+{% endblock %}

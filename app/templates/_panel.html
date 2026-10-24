@@ -1,0 +1,36 @@
+{# Fragment s tabuľkou uzlov – obnovuje sa každé 3 s (partial=1). #}
+<div class="table-wrap">
+  <table class="status">
+    <caption class="sr">Stav uzlov klastra</caption>
+    <thead>
+      <tr>
+        <th scope="col">Uzol</th><th scope="col">Stav</th>
+        <th scope="col" class="r">Aktívne</th><th scope="col" class="r">Zmazané</th>
+        <th scope="col" class="r">Čakajúce operácie</th><th scope="col">Posledná chyba</th>
+        <th scope="col">manifest_hash</th><th scope="col">Zhoda s týmto uzlom</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in rows %}
+      <tr {% if not r.online %}class="offline"{% endif %}>
+        <th scope="row"><span class="origin"><span class="dot" data-node="{{ r.name }}"></span>{{ r.name }}</span>
+          {% if r.self %}<small>(tento uzol)</small>{% endif %}</th>
+        <td>{% if r.online %}<span class="state on">online</span>{% else %}<span class="state off">offline</span>{% endif %}</td>
+        {% if r.data %}
+          <td class="r num">{{ r.data.count_active }}</td><td class="r num">{{ r.data.count_deleted }}</td>
+        {% else %}
+          <td class="r">–</td><td class="r">–</td>
+        {% endif %}
+        <td class="r num">{% if r.pending is none %}–{% else %}<span class="{% if r.pending %}warn{% endif %}">{{ r.pending }}</span>{% endif %}</td>
+        <td class="err">{{ r.last_error or "–" }}</td>
+        <td class="mono">{{ r.hash12 or "–" }}</td>
+        <td>
+          {% if r.match is true %}<span class="match ok"><span aria-hidden="true">✔</span> zhoduje sa</span>
+          {% elif r.match is false %}<span class="match bad"><span aria-hidden="true">✘</span> líši sa</span>
+          {% else %}–{% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
