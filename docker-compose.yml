@@ -163,7 +163,10 @@ volumes:
   db_c:
 
 networks:
+  # internal: true = bez brány von; publikované porty tak vždy idú cez net_X a pretrvajú aj po odpojení `cluster`
+  # (bez toho Docker Desktop náhodne zvolil `cluster` ako cestu pre port a UI uzla po výpadku zmizlo).
   cluster:
+    internal: true
   net_a:
   net_b:
   net_c:
