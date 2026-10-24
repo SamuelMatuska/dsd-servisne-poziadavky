@@ -1,11 +1,22 @@
 """Integračné testy lokálneho API jedného uzla (bez replikácie)."""
 import shutil
 import subprocess
+import time
 import uuid
 
 import pytest
 
 NEW = {"title": "Nefunguje tlačiareň", "description": "Zasekáva papier", "priority": "vysoka"}
+
+
+def _wait_until(fn, timeout=15):
+    """Počká, kým podmienka platí (replikácia je asynchrónna)."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if fn():
+            return
+        time.sleep(0.3)
+    raise AssertionError("podmienka nenastala v limite")
 
 
 def _create(client, **override):
@@ -63,9 +74,9 @@ def test_manifest_lists_created_ticket(node_a):
     assert item["checksum"] == t["checksum"]
 
 
-@pytest.mark.skip(reason="Čaká na replikáciu (Task 2): záznam z A sa musí najprv objaviť na B")
 def test_update_foreign_ticket_forbidden(node_a, node_b):
     t = _create(node_a)
+    _wait_until(lambda: node_b.get(f"/api/tickets/{t['id']}").status_code == 200)
     r = node_b.put(f"/api/tickets/{t['id']}", json={"status": "vyriesena"})
     assert r.status_code == 403
 
@@ -122,3 +133,19 @@ def test_stored_checksum_matches_recomputed_after_roundtrip(node_a):
 
 def test_malformed_ticket_id_422(node_a):
     assert node_a.get("/api/tickets/nie-je-uuid").status_code == 422
+
+
+@pytest.mark.parametrize("body", [{}, {"status": "nova"}, {"title": NEW["title"], "priority": "vysoka"}])
+def test_update_without_change_keeps_version_and_outbox(node_a, body):
+    """PUT, ktorý nič nemení (prázdne telo / rovnaké hodnoty), nezvýši verziu ani nevytvorí operáciu."""
+    t = _create(node_a)
+    r = node_a.put(f"/api/tickets/{t['id']}", json=body)
+    assert r.status_code == 200
+    assert r.json() == t
+    if shutil.which("docker"):
+        sql = f"SELECT count(*) FROM outbox WHERE ticket_id = '{t['id']}'"
+        out = subprocess.run(
+            ["docker", "compose", "exec", "-T", "node-a-db", "psql", "-U", "tickets", "-d", "tickets", "-At", "-c", sql],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        assert out == "1"  # iba pôvodné CREATE

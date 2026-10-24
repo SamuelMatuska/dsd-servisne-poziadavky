@@ -18,10 +18,11 @@ SCHEMA_SQL = (Path(__file__).parent / "schema.sql").read_text(encoding="utf-8")
 SCHEMA_LOCK = 727001  # advisory zámok, aby dva procesy (api, worker) nespúšťali schému naraz
 
 
-def init_schema() -> None:
-    """Vytvorí tabuľky. Databáza môže byť pri štarte ešte nedostupná, preto až 30 pokusov po 1 s."""
+def init_schema(attempts: int = 30) -> None:
+    """Vytvorí tabuľky. Databáza môže byť pri štarte ešte nedostupná, preto opakujeme pokusy po 1 s."""
     pool.open()
-    for attempt in range(1, 31):
+    last_exc: Exception | None = None
+    for attempt in range(1, attempts + 1):
         try:
             with pool.connection(timeout=2) as conn:
                 conn.execute("SELECT pg_advisory_xact_lock(%s)", (SCHEMA_LOCK,))
@@ -29,6 +30,7 @@ def init_schema() -> None:
             log.info("schéma pripravená")
             return
         except Exception as exc:
-            log.warning("databáza nie je pripravená (pokus %d/30): %s", attempt, exc)
+            last_exc = exc
+            log.warning("databáza nie je pripravená (pokus %d/%d): %s", attempt, attempts, exc)
             time.sleep(1)
-    raise RuntimeError("databáza nie je dostupná ani po 30 pokusoch")
+    raise RuntimeError(f"databáza nie je dostupná ani po {attempts} pokusoch") from last_exc

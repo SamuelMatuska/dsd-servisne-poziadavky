@@ -105,7 +105,10 @@ def create_ticket(conn, data: dict) -> dict:
 def update_ticket(conn, ticket_id: str, data: dict) -> dict:
     with conn.transaction():
         ticket = _lock_own_active(conn, ticket_id)
-        ticket.update({k: v for k, v in data.items() if k in EDITABLE})
+        changes = {k: v for k, v in data.items() if k in EDITABLE and ticket[k] != v}
+        if not changes:
+            return ticket_to_dict(ticket)  # nič sa nemení: bez novej verzie a bez operácie v outboxe
+        ticket.update(changes)
         ticket["version"] += 1
         ticket["updated_at"] = _now()
         _seal(ticket)

@@ -4,6 +4,9 @@ import os
 import httpx
 import pytest
 
+# Testy importujú modul `app` priamo (čisté funkcie); NODE_ID je povinný, preto ho nastavíme pred importom.
+os.environ.setdefault("NODE_ID", "A")
+
 NODE_URLS = {
     "A": os.environ.get("NODE_A_URL", "http://localhost:8001"),
     "B": os.environ.get("NODE_B_URL", "http://localhost:8002"),
