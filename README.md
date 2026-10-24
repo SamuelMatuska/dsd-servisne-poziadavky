@@ -191,7 +191,7 @@ skončí s kódom 1. Dáta nemaže, a ak by skončil uprostred výpadku, uzol B 
 | Dokumentácia, nasadenie a prezentácia | 3 | tento README, [docs/obhajoba.md](docs/obhajoba.md), [scripts/demo.sh](scripts/demo.sh), [deploy/](deploy) | `scripts/demo.sh --pause` |
 | **Základ spolu** | **20** | | |
 | Autonómna práca počas výpadku | 4 | zápis ide vždy do lokálnej DB ([app/tickets.py](app/tickets.py)), replikácia je asynchrónna; [scripts/partition.sh](scripts/partition.sh), [deploy/partition-vm.sh](deploy/partition-vm.sh) | demo kroky 3–4 (B ďalej vytvára záznamy) |
-| Trvalá evidencia neodoslaných operácií | 4 | tabuľky `outbox` a `outbox_delivery` v Postgrese na volume ([app/schema.sql](app/schema.sql)), zápis v jednej transakcii so zmenou | demo kroky 4, 5 (reštart db a workera počas výpadku, počet čakajúcich rovnaký), 10; stavový panel ukazuje čakajúce operácie |
+| Trvalá evidencia neodoslaných operácií | 4 | tabuľky `outbox` a `outbox_delivery` v Postgrese na volume ([app/schema.sql](app/schema.sql)), zápis v jednej transakcii so zmenou | demo kroky 4, 5 (reštart db a workera počas výpadku, počet čakajúcich rovnaký); stavový panel ukazuje čakajúce operácie |
 | Úplná synchronizácia po obnovení spojenia | 5 | opakovanie s backoffom v [app/worker.py](app/worker.py) (`next_delay`), dávky podľa `seq`, každý uzol posiela všetkým priamo | demo kroky 6–7 (zhoda `manifest_hash`) |
 | Idempotencia, aktualizácie, mazanie a konflikty | 4 | `inbox` podľa `op_id` a kontrola `version` v `_apply_one`, tombstone v `delete_ticket`, pravidlo vlastníka (`NotOwner` → 403) | demo krok 8; testy `test_replay_same_batch_is_idempotent`, `test_out_of_order`, `test_update_foreign_ticket_forbidden` |
 | Monitoring, testy, bezpečnosť a elegancia | 3 | stavový panel `/status` + `GET /api/status`, healthchecks, Dozzle, [tests/](tests) (60 testov), token `X-Node-Token` (`secrets.compare_digest`), validácia vstupov ([app/schemas.py](app/schemas.py)), overenie checksumu | `/status`, `http://localhost:9999`, `pytest` |
@@ -230,7 +230,7 @@ skončí s kódom 1. Dáta nemaže, a ak by skončil uprostred výpadku, uzol B 
 |---|---|---|
 | Odpojenie jedného uzla od siete | [scripts/partition.sh](scripts/partition.sh) (`docker network disconnect`), na VM [deploy/partition-vm.sh](deploy/partition-vm.sh) (iptables, UDP 4789) | demo krok 3, panel ukáže B offline |
 | Lokálne pokračovanie práce | UI aj API uzla fungujú bez ostatných (zápis len do lokálnej DB) | demo krok 4 |
-| Trvalé uloženie neodoslaných operácií | `outbox` + `outbox_delivery` na volume | demo krok 5 (reštart db a workera počas výpadku) a 10 |
+| Trvalé uloženie neodoslaných operácií | `outbox` + `outbox_delivery` na volume | demo krok 5 (reštart db a workera počas výpadku) |
 | Automatická synchronizácia po pripojení | worker so spätným odstupom, bez zásahu človeka | demo krok 7 |
 | Idempotentné opakovanie operácií | `inbox` podľa `op_id` | demo krok 8 (stratená potvrdenka, opätovné doručenie), test `test_replay_same_batch_is_idempotent` |
 | Health checks | viď vyššie | `docker compose ps` |
