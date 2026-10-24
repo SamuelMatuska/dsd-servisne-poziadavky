@@ -84,6 +84,37 @@ Ukážeme: `docker compose exec node-b-api python -c "import os,signal; os.kill(
 `docker compose ps`: kontajner sa sám obnovil (`restart: unless-stopped`). Pozor, `docker kill` v Compose kontajner
 **neobnoví**, lebo politika `unless-stopped` ho berie ako ručné zastavenie. Na VM `docker kill` stačí, úlohu nahradí Swarm.
 
+## Dôkaz, že uzly bežia na 3 VM (nie v kontajneroch na jednom stroji)
+
+Postupne od najjednoduchšieho po najpresvedčivejší:
+
+1. **3 samostatné virtuálne stroje** (vlastné CPU, RAM, disk, virtualizácia Apple `vz`):
+   ```bash
+   limactl list
+   ```
+2. **Každá VM je iný počítač** – iný hostname, vlastné Linux jadro a IP adresa (Mac je Darwin):
+   ```bash
+   for n in a b c; do limactl shell dsd-$n -- bash -c 'echo "$(hostname) | $(uname -sr) | $(hostname -I | cut -d" " -f1)"'; done
+   ```
+   → `lima-dsd-a | Linux … | 192.168.104.1`, `lima-dsd-b … .3`, `lima-dsd-c … .4`
+3. **Swarm má 3 Docker hostiteľov** a každý uzol aplikácie beží na inom z nich (stĺpec NODE):
+   ```bash
+   limactl shell dsd-a -- sudo docker node ls
+   limactl shell dsd-a -- sudo docker stack ps dsd --filter desired-state=running --format 'table {{.Name}}\t{{.Node}}'
+   ```
+   (to isté automaticky vypíše `scripts/demo.sh --vm` v kroku 1)
+4. **Na VM B sú len kontajnery uzla B** (+ Dozzle):
+   ```bash
+   limactl shell dsd-b -- sudo docker ps --format '{{.Names}}'
+   ```
+5. **Overlay sieť spája 3 rôzne IP adresy** (VXLAN tunel medzi VM):
+   ```bash
+   limactl shell dsd-a -- sudo docker network inspect dsd_cluster --verbose --format '{{range .Peers}}{{.Name}} {{.IP}}{{"\n"}}{{end}}'
+   ```
+6. **Najpresvedčivejšie – vypnúť celý počítač B:** `limactl stop dsd-b`. A a C bežia ďalej, panel
+   http://localhost:18001/status ukáže B offline, `docker node ls` ukáže `lima-dsd-b Down`.
+   Po `limactl start dsd-b` sa B sám vráti a dorovná (asi do minúty). Nikdy nevypínaj `dsd-a` (jediný Swarm manager).
+
 ## 12 pravdepodobných otázok
 
 **1. Prečo outbox?**
