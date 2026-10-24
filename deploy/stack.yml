@@ -4,10 +4,10 @@
 #   - každý uzol je placement constraintom pripnutý na „svoju“ VM (label dsd=a|b|c),
 #   - porty sú publikované v režime host na VM daného uzla (A 18001, B 18002, C 18003),
 #   - volume databázy je lokálny na VM uzla, takže dáta prežijú reštart kontajnera aj VM.
-# Nasadenie: deploy/deploy.sh
+# Nasadenie: deploy/deploy.sh (obraz sa značkuje podľa gitu, premenná IMAGE_TAG; ručne: IMAGE_TAG=abc1234 docker stack deploy ...)
 
 x-api: &api
-  image: dsd-app:1
+  image: dsd-app:${IMAGE_TAG:?nastav IMAGE_TAG (robí to deploy.sh)}
   healthcheck:
     test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)"]
     interval: 5s
@@ -16,8 +16,9 @@ x-api: &api
     start_period: 20s
 
 x-worker: &worker
-  image: dsd-app:1
+  image: dsd-app:${IMAGE_TAG:?nastav IMAGE_TAG (robí to deploy.sh)}
   command: ["python", "-m", "app.worker"]
+  init: true  # tini ako PID 1: preposiela SIGTERM workeru (rýchly stop/reštart)
   healthcheck:
     test: ["CMD", "python", "-c", "import os,sys,time; sys.exit(0 if time.time()-os.path.getmtime('/tmp/worker_heartbeat')<30 else 1)"]
     interval: 10s
@@ -55,6 +56,8 @@ services:
       DATABASE_URL: postgresql://tickets:tickets@node-a-db:5432/tickets
       NODE_TOKEN: ${NODE_TOKEN:-dev-token}
       SYNC_INTERVAL: "2"
+      UI_PORT_BASE: "18000"  # len pre odkazy v UI (A = 18001, ...)
+      LOGS_PORT: "19999"
     ports: [{target: 8000, published: 18001, mode: host}]
     networks: [net_a, cluster]
     deploy: {<<: *restart, placement: {constraints: [node.labels.dsd == a]}}
@@ -78,6 +81,8 @@ services:
       DATABASE_URL: postgresql://tickets:tickets@node-b-db:5432/tickets
       NODE_TOKEN: ${NODE_TOKEN:-dev-token}
       SYNC_INTERVAL: "2"
+      UI_PORT_BASE: "18000"  # len pre odkazy v UI (A = 18001, ...)
+      LOGS_PORT: "19999"
     ports: [{target: 8000, published: 18002, mode: host}]
     networks: [net_b, cluster]
     deploy: {<<: *restart, placement: {constraints: [node.labels.dsd == b]}}
@@ -101,6 +106,8 @@ services:
       DATABASE_URL: postgresql://tickets:tickets@node-c-db:5432/tickets
       NODE_TOKEN: ${NODE_TOKEN:-dev-token}
       SYNC_INTERVAL: "2"
+      UI_PORT_BASE: "18000"  # len pre odkazy v UI (A = 18001, ...)
+      LOGS_PORT: "19999"
     ports: [{target: 8000, published: 18003, mode: host}]
     networks: [net_c, cluster]
     deploy: {<<: *restart, placement: {constraints: [node.labels.dsd == c]}}

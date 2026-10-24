@@ -16,8 +16,14 @@ Logy zo všetkých VM (Dozzle v režime swarm): http://localhost:19999
 ```bash
 brew install lima          # raz
 deploy/vms.sh              # vytvorí VM dsd-a|b|c (Ubuntu + Docker), Swarm, labely dsd=a|b|c
-deploy/deploy.sh           # zostaví obraz dsd-app:1 na každej VM a nasadí stack.yml
+deploy/deploy.sh           # zostaví obraz dsd-app:<git commit> na každej VM a nasadí stack.yml
+limactl shell dsd-a -- sudo docker service ls    # stĺpec IMAGE ukáže, aký kód beží (napr. dsd-app:abc1234)
 ```
+
+Značka obrazu je skrátený git commit (necommitnuté zmeny pridajú `-dirty-<hash>`), takže nový kód vždy dostane novú
+značku a Swarm vymení kontajnery. `stack.yml` ju číta z premennej `IMAGE_TAG` (nastaví ju `deploy.sh`).
+`NODE_TOKEN` sa načíta z `.env` (viď `.env.example`). Premenné `UI_PORT_BASE=18000` a `LOGS_PORT=19999` v `stack.yml`
+určujú len porty v odkazoch webového rozhrania.
 
 ## Výpadok uzla
 
@@ -27,11 +33,14 @@ deploy/partition-vm.sh heal b    # obnovenie
 ```
 
 Riadenie Swarmu (TCP 2377) beží ďalej, takže Swarm kontajnery uzla B nepreplánuje. Uzol B
-pracuje lokálne (UI aj databáza), len sa nedostane k A a C.
+pracuje lokálne (UI aj databáza), len sa nedostane k A a C. Pravidlo iptables ostáva na VM aj po reštarte
+kontajnerov (`docker service update --force dsd_node-b-db dsd_node-b-worker`), takže B ostáva odpojený.
 
 ## Overené (2026-10-24)
 
-- replikačné testy `NODE_A_URL=http://localhost:18001 NODE_B_URL=… NODE_C_URL=… pytest tests/test_replication.py` – 10 prešlo,
+- replikačné testy `NODE_A_URL=http://localhost:18001 NODE_B_URL=… NODE_C_URL=… pytest tests/test_replication.py -k 'not peer_down and not lock and not restart'`
+  (ostatné testy používajú lokálny Compose),
+- `scripts/demo.sh --vm` – 10 krokov PASS (krok 1 vypíše `docker node ls` a `docker stack ps`),
 - `cut b` → zápis na A aj B, `POST /api/sync` na A vráti 503, B má 1 čakajúcu operáciu → `heal b` → zhodný `manifest_hash` na A, B, C,
 - `docker service update --force dsd_node-b-db dsd_node-b-api` → dáta zachované (rovnaký hash).
 

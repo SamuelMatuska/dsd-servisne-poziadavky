@@ -92,31 +92,37 @@ Kód: [app/tickets.py](app/tickets.py) (zápis), [app/replication.py](app/replic
    môže ktorýkoľvek uzol aj počas výpadku. Preto nevznikajú konflikty súbežných úprav.
 3. **Odoslanie**: worker každé 2 s pošle peerom nedoručené operácie podľa `seq` (dávky po 100) s hlavičkou `X-Node-Token`.
    Pri chybe operáciu **nemaže**, len zvýši `attempts` (opakovanie s backoffom do 10 s). Doručenie je teda *at-least-once*.
-4. **Príjem** (jedna transakcia na operáciu): už známe `op_id` v `inbox` sa preskočí (idempotencia); nesedí checksum =
-   odmietnutie; záznam sa prepíše len ak je prichádzajúca `version` vyššia (staršia = nesprávne poradie, ignoruje sa);
-   nakoniec zápis do `inbox` a potvrdenie `op_id`.
-5. **Manuálna synchronizácia** `POST /api/sync`: okamžite pošle všetko všetkým peerom. Nedostupný peer s čakajúcimi
-   operáciami = HTTP **503** (operácie ostávajú v outboxe); ak synchronizácia práve beží = **409**.
+4. **Príjem** (jedna transakcia na operáciu): už známe `op_id` v `inbox` sa preskočí (idempotencia); nesedí checksum alebo
+   pôvod (`source_node` ≠ `origin_node` v zázname, alebo by operácia zmenila pôvod už uloženého záznamu) = odmietnutie
+   bez potvrdenia; záznam sa prepíše len ak je prichádzajúca `version` vyššia (staršia = nesprávne poradie, ignoruje sa);
+   nakoniec zápis do `inbox` a potvrdenie `op_id`. Kontrola pôvodu je kontrola konzistencie, **nie autentifikácia**
+   (token je zdieľaný, uzol sa môže vydávať za iný).
+5. **Manuálna synchronizácia** `POST /api/sync`: okamžite pošle všetko všetkým peerom. Nedostupný peer = HTTP **503**
+   (operácie ostávajú v outboxe); platí to aj vtedy, keď pre neho nič nečaká (sync vtedy overí aspoň jeho `/health`
+   a nehlási falošný úspech). Ak synchronizácia práve beží = **409**.
 6. **Mazanie = tombstone**: `deleted = true` a `version + 1`, replikuje sa ako každá iná zmena.
 
 **Integrita a overenie zhody** ([app/integrity.py](app/integrity.py)): `checksum` = SHA-256 z kanonického JSON polí záznamu.
 `GET /api/manifest` vráti počty (aktívne/zmazané), zoznam `id, origin_node, version, deleted, checksum` zoradený podľa `id`
-a `manifest_hash` (SHA-256 celého zoznamu). Zhodné uzly majú zhodný `manifest_hash`.
+a `manifest_hash` (SHA-256 celého zoznamu). Zhodné uzly majú zhodný `manifest_hash`. Checksum v manifeste sa **prepočíta**
+z polí záznamu (nie z uloženého stĺpca): ak niekto zmení riadok priamo v databáze, jeho ID sa objaví v `checksum_errors`
+(stavový panel ukáže počet červeno) a `manifest_hash` takého uzla sa líši od ostatných.
 
 ## Spustenie
 
 ### Lokálne (Docker Compose, 1 počítač)
 
 ```bash
+cp .env.example .env                # raz; v .env zmeň NODE_TOKEN (zdieľané tajomstvo uzlov), .env sa necommituje
 docker compose up -d --build        # postaví obraz a spustí A, B, C + Dozzle
-docker compose ps                   # všetko má byť (healthy)
+docker compose ps                   # api, worker a db majú byť (healthy); Dozzle healthcheck nemá
 ```
 
 | Čo | Adresa |
 |---|---|
 | Uzol A / B / C (webové UI aj API) | http://localhost:8001 / http://localhost:8002 / http://localhost:8003 |
 | Stavový panel (všetky 3 uzly) | http://localhost:8001/status (rovnaký je na každom uzle) |
-| Centralizované logy (Dozzle) | http://localhost:9999 |
+| Centralizované logy (Dozzle) | http://localhost:9999 (len z tohto počítača, port je viazaný na 127.0.0.1) |
 
 Zastavenie: `docker compose down` (dáta ostávajú vo volumes), `docker compose down -v` zmaže aj dáta.
 Výpadok uzla: `scripts/partition.sh cut b` a `scripts/partition.sh heal b`.
@@ -126,7 +132,7 @@ Výpadok uzla: `scripts/partition.sh cut b` a `scripts/partition.sh heal b`.
 ```bash
 brew install lima                   # raz
 deploy/vms.sh                       # VM dsd-a|b|c (Ubuntu + Docker) a Swarm
-deploy/deploy.sh                    # build obrazu na každej VM + docker stack deploy
+deploy/deploy.sh                    # build obrazu dsd-app:<git commit> na každej VM + docker stack deploy
 ```
 
 UI uzlov http://localhost:18001 / 18002 / 18003, stavový panel http://localhost:18001/status, Dozzle (logy zo všetkých VM)
@@ -136,13 +142,16 @@ http://localhost:19999. Výpadok uzla: `deploy/partition-vm.sh cut b` / `heal b`
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt     # raz
-.venv/bin/python -m pytest tests                                           # 49 testov, cluster musí bežať (Compose)
+.venv/bin/python -m pytest tests                                           # 60 testov, cluster musí bežať (Compose)
 ```
 
 Čisté funkcie (checksum, manifest, konfigurácia) sa testujú samostatne; ostatné testy idú proti bežiacim uzlom:
 replikácia, idempotencia (rovnaká dávka 2×), nesprávne poradie, tombstone, pravidlo vlastníka (403), zlý token (401),
-zlý checksum, bezpečné zlyhanie `/api/sync` (503), webové UI. Proti VM: nastav `NODE_A_URL`, `NODE_B_URL`, `NODE_C_URL`
-na porty 18001–18003.
+zlý checksum a nesúhlasný pôvod, bezpečné zlyhanie `/api/sync` (503), prežitie reštartu databázy, webové UI. Testy
+čítajú `NODE_TOKEN` z prostredia alebo z `.env`. Proti VM ide len replikačná časť, ktorá nepotrebuje Docker na tomto
+počítači: `NODE_A_URL=http://localhost:18001 NODE_B_URL=http://localhost:18002 NODE_C_URL=http://localhost:18003
+.venv/bin/python -m pytest tests/test_replication.py -k 'not peer_down and not lock and not restart'`
+(ostatné testy odpájajú uzol cez `scripts/partition.sh` a reštartujú kontajnery cez lokálny Compose).
 
 ## Demo (jednotný test obhajoby)
 
@@ -150,6 +159,7 @@ na porty 18001–18003.
 scripts/demo.sh            # lokálne (Compose)
 scripts/demo.sh --vm       # na 3 VM
 scripts/demo.sh --pause    # čaká na Enter pred každým krokom (obhajoba); dá sa spojiť s --vm
+scripts/demo.sh --recovery # po 10 krokoch navyše zabije api a worker uzla B a čaká, kým sa obnovia (nie je to jeden z 10 krokov)
 ```
 
 Vyžaduje `curl` a `jq`. Skript prejde 10 krokov v poradí zo zadania a pri každej kontrole vypíše PASS/FAIL; pri chybe
@@ -157,15 +167,15 @@ skončí s kódom 1. Dáta nemaže, a ak by skončil uprostred výpadku, uzol B 
 
 | # | Krok zo zadania | Čo skript robí |
 |---|---|---|
-| 1 | Spustí uzly A, B, C | `docker compose up -d` (na VM len čaká na `/health`) |
-| 2 | Údaj na A, replikácia | `POST /api/tickets` na A, čaká kým je záznam na B aj C |
+| 1 | Spustí uzly A, B, C | `docker compose up -d --build` (na VM čaká na `/health` a vypíše `docker node ls` a `docker stack ps` ako dôkaz 3 hostiteľov) |
+| 2 | Údaj na A, replikácia | `POST /api/tickets` na A (záznamy T1 a T0), čaká kým sú na B aj C |
 | 3 | Odpojí B | `scripts/partition.sh cut b` (VM: `deploy/partition-vm.sh`) |
-| 4 | Rozdielne údaje na A aj B | nový záznam na A + úprava existujúceho na A, nový záznam na B |
-| 5 | Sync počas výpadku zlyhá | `POST /api/sync` vráti 503, outbox ostáva plný |
-| 6 | Obnoví spojenie | `heal b` |
-| 7 | Doplnenie chýbajúcich operácií | čaká na zhodu `manifest_hash`, kontroluje záznamy aj prázdny outbox |
-| 8 | Opakovaná sync | 2× `POST /api/sync` na každom uzle, počty a hash sa nezmenia |
-| 9 | Porovná manifesty | tabuľka: počty, `manifest_hash`, ID a verzie, zhoda checksumov |
+| 4 | Rozdielne údaje na A aj B | A: nový záznam, úprava T1 (v2), zmazanie T0 (tombstone v2); B: nový záznam a `PUT` cudzieho T1 vráti 403 (pravidlo vlastníka) |
+| 5 | Sync počas výpadku zlyhá | `POST /api/sync` vráti 503, outbox ostáva plný; reštart `db` a `worker` uzla B (B ostáva odpojený): počet čakajúcich operácií je pred aj po rovnaký a `GET /api/tickets` na B hneď vráti 200 |
+| 6 | Obnoví spojenie | `heal b`, čaká na `peers.B.online == true` na A |
+| 7 | Doplnenie chýbajúcich operácií | čaká na zhodu `manifest_hash`, kontroluje záznamy, tombstone T0 (404 + `deleted: true`, verzia 2 na všetkých uzloch) aj prázdny outbox |
+| 8 | Opakovaná sync | simulácia stratenej potvrdenky (v outboxe A sa zruší `delivered_at` u operácií T0–T2), 2× `POST /api/sync` na každom uzle: A pošle operácie znova, B a C ich podľa inboxu len potvrdia (inbox sa nezväčší), počty a hash sa nezmenia |
+| 9 | Porovná manifesty | tabuľka: počty, `manifest_hash`, ID a verzie, zhoda checksumov, `checksum_errors` prázdne |
 | 10 | Reštart uzla | reštart api+db+worker uzla B, rovnaký hash po štarte |
 
 ## Mapovanie na bodovanie (kde to je v kóde a ako to ukázať)
@@ -181,10 +191,10 @@ skončí s kódom 1. Dáta nemaže, a ak by skončil uprostred výpadku, uzol B 
 | Dokumentácia, nasadenie a prezentácia | 3 | tento README, [docs/obhajoba.md](docs/obhajoba.md), [scripts/demo.sh](scripts/demo.sh), [deploy/](deploy) | `scripts/demo.sh --pause` |
 | **Základ spolu** | **20** | | |
 | Autonómna práca počas výpadku | 4 | zápis ide vždy do lokálnej DB ([app/tickets.py](app/tickets.py)), replikácia je asynchrónna; [scripts/partition.sh](scripts/partition.sh), [deploy/partition-vm.sh](deploy/partition-vm.sh) | demo kroky 3–4 (B ďalej vytvára záznamy) |
-| Trvalá evidencia neodoslaných operácií | 4 | tabuľky `outbox` a `outbox_delivery` v Postgrese na volume ([app/schema.sql](app/schema.sql)), zápis v jednej transakcii so zmenou | demo kroky 4, 5, 10; stavový panel ukazuje čakajúce operácie |
+| Trvalá evidencia neodoslaných operácií | 4 | tabuľky `outbox` a `outbox_delivery` v Postgrese na volume ([app/schema.sql](app/schema.sql)), zápis v jednej transakcii so zmenou | demo kroky 4, 5 (reštart db a workera počas výpadku, počet čakajúcich rovnaký), 10; stavový panel ukazuje čakajúce operácie |
 | Úplná synchronizácia po obnovení spojenia | 5 | opakovanie s backoffom v [app/worker.py](app/worker.py) (`next_delay`), dávky podľa `seq`, každý uzol posiela všetkým priamo | demo kroky 6–7 (zhoda `manifest_hash`) |
 | Idempotencia, aktualizácie, mazanie a konflikty | 4 | `inbox` podľa `op_id` a kontrola `version` v `_apply_one`, tombstone v `delete_ticket`, pravidlo vlastníka (`NotOwner` → 403) | demo krok 8; testy `test_replay_same_batch_is_idempotent`, `test_out_of_order`, `test_update_foreign_ticket_forbidden` |
-| Monitoring, testy, bezpečnosť a elegancia | 3 | stavový panel `/status` + `GET /api/status`, healthchecks, Dozzle, [tests/](tests) (49 testov), token `X-Node-Token` (`secrets.compare_digest`), validácia vstupov ([app/schemas.py](app/schemas.py)), overenie checksumu | `/status`, `http://localhost:9999`, `pytest` |
+| Monitoring, testy, bezpečnosť a elegancia | 3 | stavový panel `/status` + `GET /api/status`, healthchecks, Dozzle, [tests/](tests) (60 testov), token `X-Node-Token` (`secrets.compare_digest`), validácia vstupov ([app/schemas.py](app/schemas.py)), overenie checksumu | `/status`, `http://localhost:9999`, `pytest` |
 | **Rozšírenie spolu** | **20** | | |
 | **Celkom** | **40** | | |
 
@@ -197,7 +207,7 @@ skončí s kódom 1. Dáta nemaže, a ak by skončil uprostred výpadku, uzol B 
 | Sieť | sieť `cluster` (medziuzlová) a `net_a|b|c` (interná); na VM overlay sieť v [deploy/stack.yml](deploy/stack.yml) | `docker network ls`; výpadok `partition.sh cut b` |
 | Nasadenie | Compose (1 host), Swarm stack + [deploy/deploy.sh](deploy/deploy.sh) (3 VM), [deploy/vms.sh](deploy/vms.sh) | `deploy/deploy.sh`, `docker stack services dsd` |
 | Health checks | `/health` (api), `pg_isready` (db), heartbeat súbor (worker) v compose aj stack.yml; `depends_on: service_healthy` | `docker compose ps` ukazuje `(healthy)` |
-| Obnova kontajnerov | `restart: unless-stopped` (Compose), `restart_policy: any` (Swarm); worker aj api počkajú na DB v `init_schema` | `docker kill` kontajnera, alebo demo krok 10 |
+| Obnova kontajnerov | `restart: unless-stopped` (Compose), `restart_policy: any` (Swarm); worker aj api počkajú na DB v `init_schema`; worker má `init: true` (rýchle ukončenie) | Compose: `docker compose exec node-b-api python -c "import os,signal; os.kill(1, signal.SIGTERM)"` (rovnako `node-b-worker`) a `docker compose ps`; Swarm: `docker kill` kontajnera (úlohu nahradí Swarm); alebo `scripts/demo.sh --recovery`, demo krok 10. Pozor: `docker kill` v Compose kontajner **neobnoví**, `unless-stopped` ho berie ako ručné zastavenie |
 
 ### Variant 2: minimálne požiadavky
 
@@ -220,9 +230,9 @@ skončí s kódom 1. Dáta nemaže, a ak by skončil uprostred výpadku, uzol B 
 |---|---|---|
 | Odpojenie jedného uzla od siete | [scripts/partition.sh](scripts/partition.sh) (`docker network disconnect`), na VM [deploy/partition-vm.sh](deploy/partition-vm.sh) (iptables, UDP 4789) | demo krok 3, panel ukáže B offline |
 | Lokálne pokračovanie práce | UI aj API uzla fungujú bez ostatných (zápis len do lokálnej DB) | demo krok 4 |
-| Trvalé uloženie neodoslaných operácií | `outbox` + `outbox_delivery` na volume | demo krok 5 a 10 |
+| Trvalé uloženie neodoslaných operácií | `outbox` + `outbox_delivery` na volume | demo krok 5 (reštart db a workera počas výpadku) a 10 |
 | Automatická synchronizácia po pripojení | worker so spätným odstupom, bez zásahu človeka | demo krok 7 |
-| Idempotentné opakovanie operácií | `inbox` podľa `op_id` | demo krok 8, test `test_replay_same_batch_is_idempotent` |
+| Idempotentné opakovanie operácií | `inbox` podľa `op_id` | demo krok 8 (stratená potvrdenka, opätovné doručenie), test `test_replay_same_batch_is_idempotent` |
 | Health checks | viď vyššie | `docker compose ps` |
 | Centralizované logovanie | Dozzle (Compose: port 9999; Swarm: global služba, port 19999) zbiera logy všetkých kontajnerov; logy sú JSON na stdout | `http://localhost:9999` |
 | Automatické nasadenie | [deploy/deploy.sh](deploy/deploy.sh), `docker compose up -d` | `deploy/deploy.sh` |

@@ -4,19 +4,21 @@
 #   scripts/demo.sh            lokálne (Docker Compose): uzly A/B/C na portoch 8001–8003
 #   scripts/demo.sh --vm       3 virtuálne stroje (Docker Swarm): porty 18001–18003
 #   scripts/demo.sh --pause    počká na Enter pred každým krokom (na obhajobu); dá sa spojiť s --vm
+#   scripts/demo.sh --recovery po 10 krokoch navyše zabije kontajnery api a worker uzla B a čaká na ich obnovu
 #
 # Požiadavky: bash, curl, jq, docker (a limactl pre --vm). Skript NEMAŽE dáta (žiadne `down -v`).
 # Exit kód: 0 = všetko PASS, 1 = aspoň jeden FAIL.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-MODE=compose; PAUSE=0
+MODE=compose; PAUSE=0; RECOVERY=0
 for arg in "$@"; do
   case "$arg" in
     --vm) MODE=vm ;;
     --pause) PAUSE=1 ;;
-    -h|--help) sed -n 2,9p "$0"; exit 0 ;;
-    *) echo "Neznámy prepínač: $arg (použi --vm, --pause)" >&2; exit 2 ;;
+    --recovery) RECOVERY=1 ;;
+    -h|--help) sed -n 2,10p "$0"; exit 0 ;;
+    *) echo "Neznámy prepínač: $arg (použi --vm, --pause, --recovery)" >&2; exit 2 ;;
   esac
 done
 command -v jq >/dev/null || { echo "Chýba jq (brew install jq)" >&2; exit 2; }
@@ -32,14 +34,26 @@ fi
 # Port uzla: A = základ+1, B = základ+2, C = základ+3
 url() { case "$1" in a) echo "http://localhost:$((PORT_BASE + 1))";; b) echo "http://localhost:$((PORT_BASE + 2))";; c) echo "http://localhost:$((PORT_BASE + 3))";; esac; }
 
-# Reštart uzla B (kontajnery api, db a worker); db sa reštartuje spolu s volume, dáta musia prežiť.
-restart_node_b() {
+# Reštart vybraných súčastí uzla B (db, api, worker); db sa reštartuje spolu s volume, dáta musia prežiť.
+restart_b() {
+  local part
   if [[ $MODE == vm ]]; then
-    for svc in dsd_node-b-db dsd_node-b-api dsd_node-b-worker; do
-      limactl shell dsd-a -- sudo docker service update --force --detach=false "$svc" </dev/null >/dev/null 2>&1 || return 1
+    for part in "$@"; do
+      limactl shell dsd-a -- sudo docker service update --force --detach=false "dsd_node-b-$part" </dev/null >/dev/null 2>&1 || return 1
     done
   else
-    docker compose restart node-b-api node-b-db node-b-worker >/dev/null 2>&1
+    docker compose restart "${@/#/node-b-}" >/dev/null 2>&1
+  fi
+}
+
+# SQL priamo v databáze uzla (dôkaz zvnútra): psql_on a|b|c "SQL" -> výstup bez hlavičiek. SQL ide cez stdin.
+psql_on() {
+  local cid
+  if [[ $MODE == vm ]]; then
+    cid=$(limactl shell "dsd-$1" -- sudo docker ps -q -f "name=dsd_node-$1-db" </dev/null | head -1)
+    limactl shell "dsd-$1" -- sudo docker exec -i "$cid" psql -U tickets -d tickets -tA <<<"$2"
+  else
+    docker compose exec -T "node-$1-db" psql -U tickets -d tickets -tA <<<"$2"
   fi
 }
 
@@ -82,9 +96,10 @@ end_step() {
 # http METHOD URL [JSON]  -> nastaví CODE (HTTP kód, 000 = bez spojenia) a BODY
 http() {
   local args=(-s -m 15 -o "$TMPD/body" -w '%{http_code}' -X "$1")
+  rm -f "$TMPD/body"   # pri zlyhaní spojenia nesmie ostať telo z predošlej požiadavky
   [[ -n ${3:-} ]] && args+=(-H 'Content-Type: application/json' -d "$3")
   CODE=$(curl "${args[@]}" "$2" 2>/dev/null) || CODE=000
-  BODY=$(cat "$TMPD/body")
+  BODY=$(cat "$TMPD/body" 2>/dev/null || true)
 }
 
 # wait_for SEKUNDY príkaz...  -> opakuje príkaz každú sekundu, kým nevráti 0 (alebo vyprší limit)
@@ -99,11 +114,16 @@ up()         { echo "$1" | tr a-z A-Z; }                                        
 healthy()    { [[ $(curl -s -m 3 -o /dev/null -w '%{http_code}' "$(url "$1")/health" 2>/dev/null) == 200 ]]; }
 hash_of()    { curl -s -m 10 "$(url "$1")/api/manifest" | jq -r .manifest_hash; }
 all_equal()  { local a b c; a=$(hash_of a); b=$(hash_of b); c=$(hash_of c); [[ -n $a && $a != null && $a == "$b" && $a == "$c" ]]; }
-create()     { http POST "$(url "$1")/api/tickets" "$2"; jq -r .id <<<"$BODY"; }                   # create uzol JSON -> id
+create()     { http POST "$(url "$1")/api/tickets" "$2"; [[ $CODE == 201 ]] && jq -r .id <<<"$BODY"; }  # create uzol JSON -> id (len pri HTTP 201)
 has_ticket() { http GET "$(url "$1")/api/tickets/$2"; [[ $CODE == 200 && $(jq -r .version <<<"$BODY") == "$3" ]]; }  # uzol id verzia
 lacks_ticket() { http GET "$(url "$1")/api/tickets/$2"; [[ $CODE == 404 ]]; }                              # uzol id: záznam tam (ešte) nie je
 outbox_empty() { [[ $(pending_on a) == 0 && $(pending_on b) == 0 && $(pending_on c) == 0 ]]; }
 ids_unique()   { curl -s -m 10 "$(url "$1")/api/manifest" | jq -e '[.items[].id] | length == (unique | length)' >/dev/null; }
+tombstone_on() { http GET "$(url "$1")/api/manifest"; jq -e --arg id "$2" '.items[] | select(.id == $id) | .deleted == true and .version == 2' <<<"$BODY" >/dev/null; }  # uzol id: tombstone v2
+deleted_on() { lacks_ticket "$1" "$2" && tombstone_on "$1" "$2"; }                                       # uzol id: GET 404 aj tombstone v manifeste
+no_checksum_errors() { [[ $(curl -s -m 10 "$(url "$1")/api/manifest" | jq -r '.checksum_errors | length') == 0 ]]; }
+peer_b_offline() { [[ $(curl -s -m 5 "$(url a)/api/status" | jq -r '.peers.B.online') == false ]]; }
+peer_b_online()  { [[ $(curl -s -m 5 "$(url a)/api/status" | jq -r '.peers.B.online') == true ]]; }
 pending_on() { curl -s -m 5 "$(url "$1")/api/status?quick=true" | jq '[.peers[].pending] | add'; }
 
 # sync_on UZOL -> POST /api/sync; 409 ("už beží") nie je chyba, po 1 s sa opakuje. Nastaví CODE a BODY.
@@ -120,14 +140,26 @@ sync_on() {
 step 1 "Spustenie uzlov A, B, C" \
      "Tri uzly (api + worker + databáza s vlastným volume) z jedného obrazu; líšia sa len NODE_ID a PEERS."
 if [[ $MODE == compose ]]; then
-  note "docker compose up -d"
-  docker compose up -d >/dev/null 2>&1 || fail "docker compose up -d zlyhal"
+  note "docker compose up -d --build"
+  docker compose up -d --build >/dev/null 2>&1 || fail "docker compose up -d --build zlyhal"
 else
-  note "VM: stack je už nasadený (deploy/deploy.sh), čakám len na /health"
+  note "VM: stack je už nasadený (deploy/deploy.sh), čakám na /health a ukážem hostiteľov"
 fi
 for n in a b c; do
   check "uzol $(up "$n") je zdravý ($(url $n)/health)" wait_for 120 healthy "$n"
 done
+if [[ $MODE == vm ]]; then
+  # dôkaz, že uzly bežia na troch rôznych hostiteľoch (Swarm node = VM)
+  say "docker node ls (Swarm uzly = VM):"
+  limactl shell dsd-a -- sudo docker node ls </dev/null | sed 's/^/     /'
+  say "docker stack ps dsd (bežiace úlohy a hostitelia):"
+  limactl shell dsd-a -- sudo docker stack ps dsd --filter desired-state=running \
+    --format '{{.Name}} {{.Node}} {{.CurrentState}}' </dev/null | sort | sed 's/^/     /'
+  hosts=$(limactl shell dsd-a -- sudo docker stack ps dsd --filter desired-state=running --format '{{.Name}} {{.Node}}' </dev/null |
+          awk '$1 ~ /node-[abc]-api/ {print $2}' | sort -u | wc -l | tr -d ' ')
+  check "api uzlov A, B, C beží na 3 rôznych hostiteľoch (zistené $hosts)" [ "$hosts" = 3 ]
+  say "obraz: $(limactl shell dsd-a -- sudo docker service ls --filter name=dsd_node-a-api --format '{{.Image}}' </dev/null)"
+fi
 say "UI: A $(url a)   B $(url b)   C $(url c)   stavový panel: $(url a)/status   logy (Dozzle): http://localhost:$DOZZLE"
 end_step
 
@@ -135,11 +167,14 @@ end_step
 step 2 "Vytvorenie záznamu na A a overenie replikácie na B a C" \
      "Zápis ide len do lokálnej DB uzla A + outboxu; worker ho do ~2 s doručí ostatným."
 T1=$(create a '{"title":"Demo: nefunguje tlačiareň","priority":"vysoka","assignee":"Ján"}')
-say "vytvorené na A, ID $T1"
-if [[ -z $T1 || $T1 == null ]]; then fail "záznam sa nepodarilo vytvoriť na A"; fi
+T0=$(create a '{"title":"Demo: záznam, ktorý neskôr zmažeme","priority":"nizka"}')
+say "vytvorené na A: T1 $T1, T0 $T0 (T0 zmažeme v kroku 4)"
+if [[ -z $T1 || -z $T0 ]]; then fail "záznamy sa nepodarilo vytvoriť na A (očakávané HTTP 201)"; fi
 t0=$SECONDS
-check "záznam je na B (verzia 1)" wait_for 20 has_ticket b "$T1" 1
-check "záznam je na C (verzia 1)" wait_for 20 has_ticket c "$T1" 1
+check "T1 je na B (verzia 1)" wait_for 20 has_ticket b "$T1" 1
+check "T1 je na C (verzia 1)" wait_for 20 has_ticket c "$T1" 1
+check "T0 je na B (verzia 1)" wait_for 20 has_ticket b "$T0" 1
+check "T0 je na C (verzia 1)" wait_for 20 has_ticket c "$T0" 1
 note "replikácia trvala ~$((SECONDS - t0)) s"
 end_step
 
@@ -148,18 +183,26 @@ step 3 "Odpojenie uzla B od siete" \
      "Odpojíme B od medziuzlovej siete. Jeho UI a databáza ostávajú, uzol len nevidí A a C."
 "${CUT[@]}" </dev/null >/dev/null 2>&1; CUT_ACTIVE=1
 check "B stále odpovedá lokálne (/health)" healthy b
-peer_b_online() { [[ $(curl -s -m 5 "$(url a)/api/status" | jq -r '.peers.B.online') == false ]]; }
-check "A vidí uzol B ako offline" wait_for 15 peer_b_online
+check "A vidí uzol B ako offline" wait_for 15 peer_b_offline
 end_step
 
 # ================================================================ KROK 4
 step 4 "Rozdielne údaje na A aj B počas výpadku" \
-     "A: nový záznam + úprava existujúceho (v2). B: vlastný nový záznam. Každý uzol pracuje len s lokálnou DB."
+     "A: nový záznam, úprava T1 (v2) a zmazanie T0. B: vlastný nový záznam a pokus upraviť cudzí T1 (403). Každý uzol pracuje len s lokálnou DB."
 T2=$(create a '{"title":"Demo: nová požiadavka z A","priority":"stredna"}')
 http PUT "$(url a)/api/tickets/$T1" '{"status":"riesi_sa"}'
 update_code=$CODE; update_ver=$(jq -r .version <<<"$BODY")
 check "A: úprava záznamu $T1 -> verzia 2 (HTTP $update_code)" [ "$update_code" = 200 -a "$update_ver" = 2 ]
+http DELETE "$(url a)/api/tickets/$T0"
+del_code=$CODE; del_ver=$(jq -r .version <<<"$BODY"); del_flag=$(jq -r .deleted <<<"$BODY")
+check "A: zmazanie $T0 -> tombstone, verzia 2 (HTTP $del_code)" [ "$del_code" = 200 -a "$del_ver" = 2 -a "$del_flag" = true ]
+check "A už $T0 nevracia (404)" lacks_ticket a "$T0"
+http PUT "$(url b)/api/tickets/$T1" '{"status":"vyriesena"}'
+say "B: PUT cudzieho záznamu $T1 (vlastník A) -> HTTP $CODE: $(jq -r '.detail // empty' <<<"$BODY")"
+check "pravidlo vlastníka: B nesmie meniť záznam uzla A (403)" [ "$CODE" = 403 ]
+check "B stále vidí $T0 v1 (zmazanie k nemu ešte nedorazilo)" has_ticket b "$T0" 1
 T3=$(create b '{"title":"Demo: nová požiadavka z B (počas výpadku)","priority":"nizka"}')
+if [[ -z $T2 || -z $T3 ]]; then fail "záznam sa nepodarilo vytvoriť (očakávané HTTP 201)"; fi
 say "A vytvoril $T2, B vytvoril $T3"
 check "B ukladá lokálne: vidí svoj záznam" has_ticket b "$T3" 1
 check "A zatiaľ nevidí záznam z B (nie je spojenie)" lacks_ticket a "$T3"
@@ -170,7 +213,7 @@ end_step
 
 # ================================================================ KROK 5
 step 5 "Synchronizácia počas výpadku musí bezpečne zlyhať" \
-     "POST /api/sync na B (a na A) musí vrátiť 503; operácie ostávajú v outboxe a nič sa nestratí."
+     "POST /api/sync na B (a na A) musí vrátiť 503; operácie ostávajú v outboxe, prežijú aj reštart db a workera uzla B."
 sync_on b
 say "B: POST /api/sync -> HTTP $CODE: $(jq -r '.detail // empty' <<<"$BODY")"
 check "B vrátil 503" [ "$CODE" = 503 ]
@@ -179,12 +222,27 @@ say "A: POST /api/sync -> HTTP $CODE: $(jq -r '.detail // empty' <<<"$BODY")"
 check "A vrátil 503 (B je nedostupný)" [ "$CODE" = 503 ]
 check "operácie ostali v outboxe B (nestratili sa)" [ "$(pending_on b)" -gt 0 ]
 check "B stále drží svoj záznam" has_ticket b "$T3" 1
+# Trvalosť outboxu: reštart databázy a workera B počas výpadku nesmie zmeniť počet čakajúcich operácií.
+pend_before=$(pending_on b)
+note "reštart $([[ $MODE == vm ]] && echo 'docker service update --force dsd_node-b-{db,worker}' || echo 'docker compose restart node-b-db node-b-worker') (B ostáva odpojený)"
+check "reštart db a workera uzla B prebehol" restart_b db worker
+check "B je po reštarte zdravý (api si po reštarte DB samo otvorí nové spojenie)" wait_for 120 healthy b
+http GET "$(url b)/api/tickets"
+check "B: GET /api/tickets hneď po reštarte DB -> 200 (HTTP $CODE)" [ "$CODE" = 200 ]
+pend_after=$(pending_on b)
+check "čakajúce operácie B sú rovnaké pred ($pend_before) a po ($pend_after) reštarte" [ "$pend_before" = "$pend_after" -a "$pend_after" -gt 0 ]
+if ! wait_for 15 peer_b_offline; then
+  note "reštart uzol znova pripojil, odpájam ho"; "${CUT[@]}" </dev/null >/dev/null 2>&1
+fi
+check "B je po reštarte stále odpojený (A ho vidí offline)" wait_for 15 peer_b_offline
+check "B drží záznam $T3 aj po reštarte" has_ticket b "$T3" 1
 end_step
 
 # ================================================================ KROK 6
 step 6 "Obnovenie spojenia" "Pripojíme B naspäť k medziuzlovej sieti."
 "${HEAL[@]}" </dev/null >/dev/null 2>&1; CUT_ACTIVE=0
 check "B je znova zdravý" wait_for 30 healthy b
+check "A vidí B znova online (/api/status: peers.B.online == true)" wait_for 30 peer_b_online
 end_step
 
 # ================================================================ KROK 7
@@ -198,28 +256,45 @@ check "B má upravený $T1 (v2)"    has_ticket b "$T1" 2
 check "A má záznam $T3 z B (v1)"  has_ticket a "$T3" 1
 check "C má záznam $T3 z B (v1)"  has_ticket c "$T3" 1
 check "C má upravený $T1 (v2)"    has_ticket c "$T1" 2
+for n in a b c; do
+  check "uzol $(up "$n"): $T0 je zmazaný (GET -> 404) a v manifeste je tombstone, verzia 2" \
+        wait_for 30 deleted_on "$n" "$T0"
+done
 check "outbox všetkých uzlov je prázdny (všetko potvrdené)" wait_for 20 outbox_empty
 end_step
 
 # ================================================================ KROK 8
 step 8 "Opakovaná synchronizácia – žiadne duplicity" \
-     "Dvakrát spustíme POST /api/sync na každom uzle. Idempotencia (inbox podľa op_id) zabráni duplicitám."
+     "Simulujeme stratené potvrdenie: v outboxe A zrušíme delivered_at, takže sync pošle operácie znova. Inbox (op_id) ich len potvrdí."
+OPS="SELECT op_id FROM outbox WHERE ticket_id IN ('$T0','$T1','$T2')"
 before=$(for n in a b c; do jq -c '[.count_total, .manifest_hash]' < <(curl -s "$(url $n)/api/manifest"); done)
+inbox_before=$(psql_on b "SELECT count(*) FROM inbox")/$(psql_on c "SELECT count(*) FROM inbox")
+reset_ts=$(psql_on a "SELECT clock_timestamp()")
+reset_n=$(psql_on a "WITH u AS (UPDATE outbox_delivery SET delivered_at = NULL WHERE op_id IN ($OPS) RETURNING 1) SELECT count(*) FROM u")
+say "v outboxe A zrušené potvrdenie u $reset_n doručení (operácie z tohto behu: T0, T1, T2)"
+check "potvrdenia boli zrušené (outbox A má čo poslať znova)" [ "${reset_n:-0}" -gt 0 ]
 for round in 1 2; do
   for n in a b c; do
     sync_on "$n"
     if [[ $CODE == 200 ]]; then
-      pass "kolo $round, uzol $(up "$n"): sync HTTP 200 (nové doručené operácie: $(jq '[.results[].acked] | add' <<<"$BODY"))"
+      pass "kolo $round, uzol $(up "$n"): sync HTTP 200 (poslané $(jq '[.results[].sent] | add' <<<"$BODY"), potvrdené $(jq '[.results[].acked] | add' <<<"$BODY"))"
     else
       fail "kolo $round, uzol $(up "$n"): sync HTTP $CODE"
     fi
   done
 done
+# Znova doručené mohol byť aj worker (beží každé 2 s), preto dôkaz berieme z databázy: delivered_at je novší než reset.
+redelivered=$(psql_on a "SELECT count(*) FROM outbox_delivery WHERE delivered_at > '$reset_ts' AND op_id IN ($OPS)")
+check "A poslal operácie znova a peeri ich potvrdili ($redelivered z $reset_n)" [ "$redelivered" = "$reset_n" ]
+check "outbox A je znova prázdny" wait_for 20 outbox_empty
+inbox_after=$(psql_on b "SELECT count(*) FROM inbox")/$(psql_on c "SELECT count(*) FROM inbox")
+check "inbox B/C sa nezväčšil (duplicity ignorované): $inbox_before -> $inbox_after" [ "$inbox_before" = "$inbox_after" ]
 after=$(for n in a b c; do jq -c '[.count_total, .manifest_hash]' < <(curl -s "$(url $n)/api/manifest"); done)
 check "počty záznamov a hashe sa nezmenili" [ "$before" = "$after" ]
 for n in a b c; do
   check "uzol $(up "$n"): každé ID je v manifeste práve raz" ids_unique "$n"
 done
+check "zmazaný $T0 sa opakovaným doručením neobnovil" deleted_on b "$T0"
 end_step
 
 # ================================================================ KROK 9
@@ -239,7 +314,7 @@ show_manifests() {
   # Pri veľkom počte záznamov sa vypíšu len záznamy tohto behu.
   { printf 'ID\tpôvod\tA\tB\tC\tchecksum\n'
     jq -nr --slurpfile a "$TMPD/man_a.json" --slurpfile b "$TMPD/man_b.json" --slurpfile c "$TMPD/man_c.json" \
-          --arg demo "$T1 $T2 $T3" '
+          --arg demo "$T0 $T1 $T2 $T3" '
       def idx(m): m.items | map({key: .id, value: .}) | from_entries;
       def cell(i): if i == null then "-" else "v\(i.version)" + (if i.deleted then " T" else "" end) end;
       (idx($a[0])) as $A | (idx($b[0])) as $B | (idx($c[0])) as $C |
@@ -256,6 +331,9 @@ show_manifests() {
 show_manifests
 ha=$(jq -r .manifest_hash "$TMPD/man_a.json"); hb=$(jq -r .manifest_hash "$TMPD/man_b.json"); hc=$(jq -r .manifest_hash "$TMPD/man_c.json")
 check "manifest_hash A = B = C (${ha:0:12})" [ "$ha" = "$hb" -a "$ha" = "$hc" ]
+for n in a b c; do
+  check "uzol $(up "$n"): prepočítané checksumy zodpovedajú uloženým (checksum_errors je prázdne)" no_checksum_errors "$n"
+done
 end_step
 HASH_BEFORE=$ha
 
@@ -263,7 +341,7 @@ HASH_BEFORE=$ha
 step 10 "Reštart uzla B a zachovanie údajov" \
      "Reštartujeme kontajnery api, db a worker uzla B. Dáta ležia vo volume, takže po štarte musí byť hash rovnaký."
 note "reštart: $([[ $MODE == vm ]] && echo 'docker service update --force dsd_node-b-{db,api,worker}' || echo 'docker compose restart node-b-api node-b-db node-b-worker')"
-check "reštart uzla B prebehol" restart_node_b
+check "reštart uzla B prebehol" restart_b db api worker
 check "B je po reštarte znova zdravý" wait_for 120 healthy b
 hb2=$(hash_of b)
 say "hash B pred reštartom ${HASH_BEFORE:0:12}, po reštarte ${hb2:0:12}"
@@ -271,6 +349,33 @@ check "manifest_hash B sa po reštarte nezmenil" [ "$hb2" = "$HASH_BEFORE" ]
 check "záznam $T3 vytvorený počas výpadku na B stále existuje" has_ticket b "$T3" 1
 check "A, B aj C majú stále rovnaký hash" wait_for 30 all_equal
 end_step
+
+# ================================================================ DOPLNOK (--recovery)
+# Mimo 10 povinných krokov: ukážka obnovy kontajnera po páde (restart politika Dockeru / Swarmu).
+# Poznámka: `docker kill` Compose NEOBNOVÍ (politika unless-stopped považuje ručné zabitie za zastavenie),
+# preto v Compose ukončíme hlavný proces (PID 1) zvnútra kontajnera; Swarm nahradí úlohu v oboch prípadoch.
+container_stamp() { # api|worker -> identifikátor aktuálnej inštancie kontajnera (zmení sa pri obnove)
+  if [[ $MODE == vm ]]; then limactl shell dsd-b -- sudo docker ps -q -f "name=dsd_node-b-$1" </dev/null | head -1
+  else docker inspect -f '{{.State.StartedAt}}' "$(docker compose ps -q "node-b-$1")" 2>/dev/null; fi
+}
+kill_container() { # api|worker
+  if [[ $MODE == vm ]]; then limactl shell dsd-b -- sudo docker kill "$(container_stamp "$1")" </dev/null >/dev/null
+  else docker compose exec -T "node-b-$1" python -c 'import os,signal; os.kill(1, signal.SIGTERM)'; fi
+}
+replaced() { local now; now=$(container_stamp "$1"); [[ -n $now && $now != "$2" ]]; }  # api|worker predošlý-identifikátor
+if [[ $RECOVERY == 1 ]]; then
+  STEP_FAILS=0
+  echo; echo "${BOLD}━━ Doplnok – obnova kontajnera (mimo 10 povinných krokov)${RESET}"
+  note "zabijeme proces api a worker uzla B; kontajner sa musí sám obnoviť a dáta ostať rovnaké"
+  for role in api worker; do
+    stamp=$(container_stamp "$role")
+    check "node-b-$role: proces zabitý" kill_container "$role"
+    check "node-b-$role: kontajner sa sám obnovil" wait_for 90 replaced "$role" "$stamp"
+  done
+  check "B je po obnove znova zdravý" wait_for 120 healthy b
+  check "A, B aj C majú stále rovnaký hash" wait_for 60 all_equal
+  end_step
+fi
 
 # ---------------------------------------------------------------- záver
 echo

@@ -40,38 +40,49 @@ všetko má healthcheck, preto `docker compose ps` ukazuje healthy.“ Ukážeme
 
 **Krok 2 – Záznam na A sa objaví na B a C** (Študent 1)
 Povieme: „Zápis na A je jedna transakcia: záznam, operácia v outboxe a riadky doručenia pre B a C. Worker ju do dvoch
-sekúnd pošle; B a C ju overia checksumom a uložia.“ Prípadne vytvoríme záznam aj cez UI.
+sekúnd pošle; B a C ju overia checksumom a uložia.“ Skript vytvorí dva záznamy: T1 (upravíme ho) a T0 (zmažeme ho
+v kroku 4). Prípadne vytvoríme záznam aj cez UI.
 
 **Krok 3 – Odpojenie B** (Študent 2)
 Povieme: „Odpojili sme kontajnery uzla B od medziuzlovej siete. UI a databáza B bežia ďalej, len nevidí A ani C; panel
 na A ukazuje B ako offline.“ (Na VM zahadzujeme overlay prevádzku firewallom.)
 
 **Krok 4 – Rozdielne údaje na A a B počas výpadku** (Študent 1)
-Povieme: „A vytvoril nový záznam a upravil starý (verzia 2), B si vytvoril vlastný. Každý uzol pracuje len s lokálnou
-databázou, preto výpadok nevadí. Operácie čakajú v outboxe.“
+Povieme: „A vytvoril nový záznam, upravil T1 (verzia 2) a zmazal T0 (tombstone, verzia 2). B si vytvoril vlastný záznam
+a keď sa pokúsil upraviť T1 od A, dostal 403: meniť smie len vlastník. Každý uzol pracuje len s lokálnou databázou,
+preto výpadok nevadí. Operácie čakajú v outboxe.“
 
 **Krok 5 – Synchronizácia počas výpadku zlyhá** (Študent 2)
 Povieme: „Manuálna sync vráti 503, lebo peer nie je dostupný. Zlyhanie je bezpečné: operácia sa nemaže, len sa zvýši
-počet pokusov a uloží dôvod; v paneli ju vidno ako čakajúcu.“
+počet pokusov a uloží dôvod; v paneli ju vidno ako čakajúcu. Vráti 503 aj keď pre nedostupný uzol nič nečaká.
+Počas výpadku skript reštartuje databázu a worker uzla B: outbox je v databáze na volume, takže počet čakajúcich
+operácií je pred reštartom aj po ňom rovnaký a API sa po reštarte DB samo znova pripojí (pool zahadzuje pokazené spojenia).“
 
 **Krok 6 – Obnovenie spojenia** (Študent 2)
 Povieme: „Pripojíme B naspäť. Nič iné nerobíme, žiadne ručné spúšťanie.“
 
 **Krok 7 – Doplnenie chýbajúcich operácií** (Študent 1)
 Povieme: „Worker na A a B sám pošle všetko, čo čakalo. Hash manifestu je teraz na všetkých troch rovnaký, outboxy sú
-prázdne.“
+prázdne. Zmazaný T0 vracia na všetkých uzloch 404, ale v manifeste je ako tombstone (`deleted: true`, verzia 2).“
 
 **Krok 8 – Opakovaná sync, žiadne duplicity** (Študent 1)
-Povieme: „Spustili sme sync dvakrát na každom uzle. Príjemca pozná `op_id` v inboxe, takže operáciu ignoruje; počty aj
-hash sa nezmenili a každé ID je v manifeste práve raz.“
+Povieme: „Outboxy boli prázdne, tak sme najprv simulovali stratenú potvrdenku: v outboxe A sme zrušili `delivered_at` u
+operácií z tohto behu. Sync ich poslal B a C znova, tie ich podľa `op_id` v inboxe len potvrdili (inbox sa nezväčšil).
+Počty aj hash sa nezmenili, zmazaný T0 ostal zmazaný a každé ID je v manifeste práve raz.“ (Operácie mohol znova poslať aj
+worker; skript preto dôkaz berie z databázy: `delivered_at` je novší než čas resetu.)
 
 **Krok 9 – Porovnanie manifestov** (Študent 1)
 Povieme: „Tabuľka ukazuje pre každý uzol počty, `manifest_hash`, ID a verzie. Hashe sú rovnaké, takže zhoduje aj každý
-záznam, jeho verzia a checksum.“
+záznam, jeho verzia a checksum. Checksum v manifeste sa prepočítava z polí záznamu, preto `checksum_errors` je prázdne.“
 
 **Krok 10 – Reštart uzla** (Študent 2)
 Povieme: „Reštartujeme api, worker aj databázu uzla B. Dáta ležia vo volume, po štarte je hash rovnaký a záznam
 vytvorený počas výpadku tam je.“ (Na VM: `docker service update --force`.)
+
+**Obnova kontajnera po páde** (voliteľne, mimo 10 krokov: `scripts/demo.sh --recovery`)
+Ukážeme: `docker compose exec node-b-api python -c "import os,signal; os.kill(1, signal.SIGTERM)"` a potom
+`docker compose ps`: kontajner sa sám obnovil (`restart: unless-stopped`). Pozor, `docker kill` v Compose kontajner
+**neobnoví**, lebo politika `unless-stopped` ho berie ako ručné zastavenie. Na VM `docker kill` stačí, úlohu nahradí Swarm.
 
 ## 12 pravdepodobných otázok
 
@@ -111,7 +122,13 @@ pred zápisom, dávka sa pošle znova a inbox ju ignoruje. Kontajner sa sám re�
 
 **9. Ako overíte integritu?**
 Každý záznam má `checksum` (SHA-256 z kanonického JSON polí) a príjemca ho pred uložením prepočíta; nesedí = operáciu
-odmietne. Uzol ďalej vie vypísať manifest (ID, verzia, tombstone, checksum zoradené podľa ID) a z neho `manifest_hash`.
+odmietne (aj ak nesúhlasí pôvod: `source_node` musí byť `origin_node` záznamu a pôvod už uloženého záznamu sa nesmie meniť;
+je to kontrola konzistencie, nie autentifikácia, lebo token je zdieľaný). Uzol ďalej vie vypísať manifest (ID, verzia,
+tombstone, checksum zoradené podľa ID) a z neho `manifest_hash`. Checksum v manifeste sa **prepočíta** z polí záznamu,
+nie z uloženého stĺpca.
+*Čo ak niekto zmení `title` priamo v databáze?* Uložený checksum už nesedí s prepočítaným, takže ID záznamu sa objaví
+v `checksum_errors` (stavový panel ukáže počet červeno) a `manifest_hash` takého uzla sa líši od ostatných. Uzol sa tým
+nevylieči (nevie, ktorá verzia je správna), ale poškodenie sa neprehliadne.
 Rovnaký hash na všetkých uzloch znamená rovnaké dáta.
 
 **10. Prečo vlastná DB pre každý uzol?**
@@ -135,11 +152,15 @@ a `restart` politika kontajner obnoví po páde.
   určené pre dôveryhodnú sieť.
 - **Zdieľaný token uzlov** (`NODE_TOKEN`, predvolene `dev-token`) – uzly sa overujú jedným tajomstvom; v ostrej prevádzke by
   sme použili TLS a samostatný kľúč pre každý uzol.
-- **Dozzle bez prihlásenia** – každý, kto sa dostane na port 9999 (19999), vidí logy a cez Docker socket (len na čítanie)
-  aj zoznam kontajnerov.
+- **Dozzle bez prihlásenia** – každý, kto sa dostane na jeho port, vidí logy a cez Docker socket (len na čítanie) aj zoznam
+  kontajnerov. V Compose je port 9999 viazaný len na `127.0.0.1` (dostupný len z tohto počítača); v Swarme je 19999
+  publikovaný na VM, takže je dostupný z jej siete.
 - **Pravidlo vlastníka namiesto riešenia konfliktov** – záznam mení len uzol, kde vznikol. Súbežná úprava toho istého
   záznamu na dvoch uzloch preto nie je možná (druhý uzol dostane 403), ale ani nie je riešená (napr. slučovaním zmien).
 - **Úplná replikácia** – každý uzol drží všetky záznamy, bez shardingu; veľké objemy dát by to neznášali.
+- **Uzol so stratenou databázou sa znova nenaplní** – chýba anti-entropy / plný resync (porovnanie manifestov a dotiahnutie
+  chýbajúcich záznamov); replikácia posiela len nové operácie z outboxu, takže prázdny uzol by neskôr dostal len nové zmeny.
+- **Outbox a inbox rastú** – potvrdené operácie sa nečistia (žiadna archivácia ani mazanie starých riadkov).
 - **Výpadok uzla je simulovaný** (odpojenie siete, firewall); nerobili sme testy napr. pádu hostiteľa.
 
 ## Ak niečo nejde
@@ -149,5 +170,6 @@ a `restart` politika kontajner obnoví po páde.
 | Krok 7 trvá dlhšie | worker po chybe čaká až 10 s; počkať, alebo `POST /api/sync` (tlačidlo v paneli) |
 | `409` pri sync | sync práve beží (worker), skript to zopakuje sám |
 | B zostal odpojený po prerušení dema | `scripts/partition.sh heal b` (VM: `deploy/partition-vm.sh heal b`) |
+| Kontajner po `docker kill` nenabehol (Compose) | je to očakávané (`unless-stopped`); `docker compose start <služba>`. Obnovu ukazujeme cez `kill` PID 1 zvnútra, viď krok 10 |
 | Kontajner `unhealthy` | `docker compose logs node-b-api`, alebo Dozzle |
 | Úplný reset (zmaže dáta!) | `docker compose down -v && docker compose up -d --build` |
