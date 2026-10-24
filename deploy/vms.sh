@@ -20,7 +20,8 @@ for n in "${VMS[@]}"; do
     # Dozzle (port 19999) beží na každej VM, ale port na Mac smie forwardovať len jedna VM.
     # Necháme to na dsd-a, inak by pri páde VM, ktorá port "vyhrala", zmizli aj logy.
     extra=()
-    [[ "$n" != a ]] && extra=(--set '.portForwards += [{"guestPort":19999,"ignore":true}]')
+    # guestIP 0.0.0.0: Dozzle počúva na všetkých adresách (bez toho by pravidlo platilo len pre 127.0.0.1)
+    [[ "$n" != a ]] && extra=(--set '.portForwards += [{"guestPort":19999,"guestIP":"0.0.0.0","ignore":true}]')
     limactl start --name "dsd-$n" --tty=false --network=lima:user-v2 \
       --cpus 2 --memory 2 --disk 15 "${extra[@]}" template:docker-rootful
   fi
