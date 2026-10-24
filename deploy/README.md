@@ -11,6 +11,11 @@ kontajnery spolu hovoria cez **overlay sieť** `cluster` (VXLAN tunel medzi VM, 
 
 Logy zo všetkých VM (Dozzle v režime swarm): http://localhost:19999
 
+Dozzle beží na každej VM, ale port 19999 na Mac forwarduje (Lima) len `dsd-a` – na `dsd-b`/`dsd-c` je forward
+vypnutý (`portForwards … ignore`, nastavuje `vms.sh`). Inak by port "vyhrala" VM, ktorá naštartovala prvá,
+a pri jej páde by zmizli aj logy. Overené: `limactl stop dsd-b` → Dozzle aj uzly A, C fungujú, po
+`limactl start dsd-b` sa B sám vráti a dorovná.
+
 ## Postup
 
 ```bash

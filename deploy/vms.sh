@@ -17,8 +17,12 @@ for n in "${VMS[@]}"; do
   else
     # docker-rootful: Swarm overlay sieť v rootless Dockeri nefunguje
     # lima:user-v2: VM sa navzájom vidia na spoločnej sieti 192.168.104.0/24
+    # Dozzle (port 19999) beží na každej VM, ale port na Mac smie forwardovať len jedna VM.
+    # Necháme to na dsd-a, inak by pri páde VM, ktorá port "vyhrala", zmizli aj logy.
+    extra=()
+    [[ "$n" != a ]] && extra=(--set '.portForwards += [{"guestPort":19999,"ignore":true}]')
     limactl start --name "dsd-$n" --tty=false --network=lima:user-v2 \
-      --cpus 2 --memory 2 --disk 15 template:docker-rootful
+      --cpus 2 --memory 2 --disk 15 "${extra[@]}" template:docker-rootful
   fi
 done
 
