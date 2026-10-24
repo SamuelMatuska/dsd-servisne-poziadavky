@@ -1,0 +1,132 @@
+# Nasadenie na 3 Docker hostiteľov (VM dsd-a, dsd-b, dsd-c) v režime Docker Swarm.
+# Rovnaké služby ako docker-compose.yml, ale:
+#   - siete sú typu overlay (VXLAN tunel medzi VM), takže node-a-api dosiahne node-b-api na inej VM,
+#   - každý uzol je placement constraintom pripnutý na „svoju“ VM (label dsd=a|b|c),
+#   - porty sú publikované v režime host na VM daného uzla (A 18001, B 18002, C 18003),
+#   - volume databázy je lokálny na VM uzla, takže dáta prežijú reštart kontajnera aj VM.
+# Nasadenie: deploy/deploy.sh
+
+x-api: &api
+  image: dsd-app:1
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)"]
+    interval: 5s
+    timeout: 3s
+    retries: 5
+    start_period: 20s
+
+x-worker: &worker
+  image: dsd-app:1
+  command: ["python", "-m", "app.worker"]
+  healthcheck:
+    test: ["CMD", "python", "-c", "import os,sys,time; sys.exit(0 if time.time()-os.path.getmtime('/tmp/worker_heartbeat')<30 else 1)"]
+    interval: 10s
+    timeout: 3s
+    retries: 3
+    start_period: 30s
+
+x-db: &db
+  image: postgres:16
+  environment:
+    POSTGRES_USER: tickets
+    POSTGRES_PASSWORD: tickets
+    POSTGRES_DB: tickets
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -U tickets -d tickets"]
+    interval: 3s
+    timeout: 3s
+    retries: 10
+
+x-restart: &restart
+  restart_policy: {condition: any, delay: 3s}
+
+services:
+  # ---------- uzol A (VM dsd-a) ----------
+  node-a-db:
+    <<: *db
+    volumes: [db_a:/var/lib/postgresql/data]
+    networks: [net_a]
+    deploy: {<<: *restart, placement: {constraints: [node.labels.dsd == a]}}
+  node-a-api:
+    <<: *api
+    environment: &env_a
+      NODE_ID: A
+      PEERS: "B=http://node-b-api:8000,C=http://node-c-api:8000"
+      DATABASE_URL: postgresql://tickets:tickets@node-a-db:5432/tickets
+      NODE_TOKEN: ${NODE_TOKEN:-dev-token}
+      SYNC_INTERVAL: "2"
+    ports: [{target: 8000, published: 18001, mode: host}]
+    networks: [net_a, cluster]
+    deploy: {<<: *restart, placement: {constraints: [node.labels.dsd == a]}}
+  node-a-worker:
+    <<: *worker
+    environment: *env_a
+    networks: [net_a, cluster]
+    deploy: {<<: *restart, placement: {constraints: [node.labels.dsd == a]}}
+
+  # ---------- uzol B (VM dsd-b) ----------
+  node-b-db:
+    <<: *db
+    volumes: [db_b:/var/lib/postgresql/data]
+    networks: [net_b]
+    deploy: {<<: *restart, placement: {constraints: [node.labels.dsd == b]}}
+  node-b-api:
+    <<: *api
+    environment: &env_b
+      NODE_ID: B
+      PEERS: "A=http://node-a-api:8000,C=http://node-c-api:8000"
+      DATABASE_URL: postgresql://tickets:tickets@node-b-db:5432/tickets
+      NODE_TOKEN: ${NODE_TOKEN:-dev-token}
+      SYNC_INTERVAL: "2"
+    ports: [{target: 8000, published: 18002, mode: host}]
+    networks: [net_b, cluster]
+    deploy: {<<: *restart, placement: {constraints: [node.labels.dsd == b]}}
+  node-b-worker:
+    <<: *worker
+    environment: *env_b
+    networks: [net_b, cluster]
+    deploy: {<<: *restart, placement: {constraints: [node.labels.dsd == b]}}
+
+  # ---------- uzol C (VM dsd-c) ----------
+  node-c-db:
+    <<: *db
+    volumes: [db_c:/var/lib/postgresql/data]
+    networks: [net_c]
+    deploy: {<<: *restart, placement: {constraints: [node.labels.dsd == c]}}
+  node-c-api:
+    <<: *api
+    environment: &env_c
+      NODE_ID: C
+      PEERS: "A=http://node-a-api:8000,B=http://node-b-api:8000"
+      DATABASE_URL: postgresql://tickets:tickets@node-c-db:5432/tickets
+      NODE_TOKEN: ${NODE_TOKEN:-dev-token}
+      SYNC_INTERVAL: "2"
+    ports: [{target: 8000, published: 18003, mode: host}]
+    networks: [net_c, cluster]
+    deploy: {<<: *restart, placement: {constraints: [node.labels.dsd == c]}}
+  node-c-worker:
+    <<: *worker
+    environment: *env_c
+    networks: [net_c, cluster]
+    deploy: {<<: *restart, placement: {constraints: [node.labels.dsd == c]}}
+
+  # ---------- centralizované logy zo všetkých VM ----------
+  dozzle:
+    image: amir20/dozzle:v11.3.5
+    environment:
+      DOZZLE_MODE: swarm
+    volumes: [/var/run/docker.sock:/var/run/docker.sock:ro]
+    ports: [{target: 8080, published: 19999, mode: host}]
+    networks: [cluster]
+    deploy: {mode: global}
+
+volumes:
+  db_a:
+  db_b:
+  db_c:
+
+networks:
+  cluster: {driver: overlay, attachable: true}
+  net_a: {driver: overlay}
+  net_b: {driver: overlay}
+  net_c: {driver: overlay}
