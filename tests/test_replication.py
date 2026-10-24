@@ -9,10 +9,10 @@ import httpx
 import pytest
 
 from app.integrity import compute_checksum
-from tests.conftest import NODE_URLS
+from tests.conftest import NODE_TOKEN, NODE_URLS
 
 ROOT = Path(__file__).resolve().parent.parent
-TOKEN = "dev-token"  # rovnaký ako NODE_TOKEN v docker-compose.yml (predvolená hodnota)
+TOKEN = NODE_TOKEN  # rovnaký ako NODE_TOKEN uzlov (.env, predvolene dev-token)
 NEW = {"title": "Replikovaná požiadavka", "priority": "stredna"}
 
 
@@ -119,6 +119,22 @@ def test_bad_token_401(node_b, token):
     assert node_b.post("/internal/replicate", json={"ops": []}).status_code == 401
 
 
+def test_sync_with_empty_outbox_still_fails_when_peer_down(node_a, node_b, node_c):
+    wait_until(lambda: len({manifest_hash(n) for n in (node_a, node_b, node_c)}) == 1)
+    assert node_c.post("/api/sync").status_code == 200  # všetko doručené, peeri žijú
+    partition("cut", "b")
+    try:
+        r = node_c.post("/api/sync")  # C nemá čo poslať, ale B je nedostupný -> nesmie hlásiť úspech
+        assert r.status_code == 503
+        result_b = next(x for x in r.json()["results"] if x["peer"] == "B")
+        assert result_b["ok"] is False and result_b["pending"] == 0 and "nič nečaká" in result_b["error"]
+        result_a = next(x for x in r.json()["results"] if x["peer"] == "A")
+        assert result_a["ok"] is True  # A žije, nemá nič čakajúce
+    finally:
+        partition("heal", "b")
+    wait_until(lambda: len({manifest_hash(n) for n in (node_a, node_b, node_c)}) == 1, timeout=25)
+
+
 def test_sync_ok_and_status_when_all_up(node_a):
     r = node_a.post("/api/sync")
     assert r.status_code == 200
@@ -215,3 +231,47 @@ def test_sync_all_continues_after_unexpected_error(monkeypatch):
     assert outcome["already_running"] is False
     assert by_peer["B"]["ok"] is False and "zlá odpoveď" in by_peer["B"]["error"] and by_peer["B"]["pending"] == 3
     assert by_peer["C"]["ok"] is True  # ostatní peeri pokračujú
+
+
+# ---------------------------------------------------------------- kontrola pôvodu pri príjme (N2)
+# Je to kontrola konzistencie, nie autentifikácia: token je zdieľaný, uzol sa môže vydávať za iný.
+
+def test_op_with_source_node_different_from_payload_origin_not_acked(node_b):
+    payload = make_payload(1)  # origin_node = A
+    op = {**make_op(payload), "source_node": "C"}  # posiela sa ako od C
+    r = replicate(node_b, [op])
+    assert op["op_id"] not in r.json()["acked"]
+    assert manifest_item(node_b, payload["id"]) is None
+
+
+def test_op_changing_origin_of_existing_ticket_not_acked(node_b):
+    first = make_payload(1)  # vlastník A
+    op_first = make_op(first)
+    assert op_first["op_id"] in replicate(node_b, [op_first]).json()["acked"]
+    for url in (NODE_URLS["A"], NODE_URLS["C"]):  # aby cluster ostal zhodný pre ostatné testy
+        with httpx.Client(base_url=url, timeout=10) as c:
+            replicate(c, [op_first])
+    hijack = {**first, "origin_node": "C", "version": 2, "title": "cudzí vlastník"}
+    hijack["checksum"] = compute_checksum(hijack)
+    op = {**make_op(hijack, "UPDATE"), "source_node": "C"}  # checksum aj hlavička sedia, ale pôvod sa mení
+    r = replicate(node_b, [op])
+    assert op["op_id"] not in r.json()["acked"]
+    item = manifest_item(node_b, first["id"])
+    assert (item["origin_node"], item["version"]) == ("A", 1)
+
+
+def test_op_with_origin_equal_to_receiving_node_is_accepted(node_a):
+    """Uzol A smie dostať záznam s pôvodom A (napr. opakované doručenie); kontrola sa týka len source_node vs. origin."""
+    payload = make_payload(1)
+    op = make_op(payload)
+    assert op["op_id"] in replicate(node_a, [op]).json()["acked"]
+    # vyrovnanie: rovnaký záznam aj na B a C, aby cluster ostal zhodný
+    for url in (NODE_URLS["B"], NODE_URLS["C"]):
+        with httpx.Client(base_url=url, timeout=10) as c:
+            replicate(c, [op])
+
+
+def test_node_survives_database_restart(node_b):
+    """Pool zahodí pokazené spojenia (check_connection): po reštarte samotnej DB musí API hneď odpovedať 200."""
+    subprocess.run(["docker", "compose", "restart", "node-b-db"], check=True, capture_output=True, cwd=ROOT)
+    assert node_b.get("/api/tickets").status_code == 200

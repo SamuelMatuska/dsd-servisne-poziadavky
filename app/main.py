@@ -115,15 +115,15 @@ def replicate(body: ReplicateBody, x_node_token: Annotated[str | None, Header()]
 
 @app.post("/api/sync")
 def sync_now():
-    """Manuálna synchronizácia: okamžitý push všetkým peerom. Ak peer nie je dostupný a čakajú preň
-    operácie, vrátime 503 – operácie ostávajú v outboxe a doručia sa neskôr (bezpečné zlyhanie)."""
+    """Manuálna synchronizácia: okamžitý push všetkým peerom. Ak peer nie je dostupný (aj keď preň nič nečaká),
+    vrátime 503 – čakajúce operácie ostávajú v outboxe a doručia sa neskôr (bezpečné zlyhanie)."""
     outcome = replication.sync_all()
     if outcome["already_running"]:
         return JSONResponse({"detail": "Synchronizácia už beží", **outcome}, status_code=409)
     results = outcome["results"]
     failed = [r["peer"] for r in results if not r["ok"]]
     if failed:
-        return JSONResponse({"detail": f"Uzly nedostupné, operácie ostávajú vo fronte: {', '.join(failed)}",
+        return JSONResponse({"detail": f"Uzly nedostupné: {', '.join(failed)} (čakajúce operácie ostávajú vo fronte)",
                              "results": results}, status_code=503)
     return {"results": results}
 

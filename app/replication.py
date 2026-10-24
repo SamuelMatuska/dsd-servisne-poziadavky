@@ -23,11 +23,14 @@ SYNC_LOCK = 42         # pg_advisory_lock: worker a /api/sync nepošlú tú ist�
 # ---------------------------------------------------------------- príjem
 
 def _is_valid(op: dict) -> bool:
-    """Operácia je dôveryhodná, len ak checksum zodpovedá obsahu a hlavička súhlasí s payloadom."""
+    """Operácia je dôveryhodná, len ak checksum zodpovedá obsahu a hlavička súhlasí s payloadom.
+    Uzly posielajú len vlastné záznamy priamo (bez sprostredkovania), preto source_node == origin_node.
+    Je to kontrola konzistencie, nie autentifikácia: token je zdieľaný, takže uzol sa môže vydávať za iný."""
     try:
         p = op["payload"]
         return (compute_checksum(p) == p["checksum"]
-                and p["id"] == op["ticket_id"] and p["version"] == op["version"])
+                and p["id"] == op["ticket_id"] and p["version"] == op["version"]
+                and op["source_node"] == p["origin_node"])
     except (KeyError, TypeError):
         return False
 
@@ -39,7 +42,10 @@ def _apply_one(conn, op: dict) -> None:
     conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (op["ticket_id"],))
     if conn.execute("SELECT 1 FROM inbox WHERE op_id = %s", (op["op_id"],)).fetchone():
         return  # už spracované -> idempotencia, len znova potvrdíme
-    local = conn.execute("SELECT version FROM tickets WHERE id = %s FOR UPDATE", (op["ticket_id"],)).fetchone()
+    local = conn.execute("SELECT version, origin_node FROM tickets WHERE id = %s FOR UPDATE",
+                         (op["ticket_id"],)).fetchone()
+    if local is not None and local["origin_node"] != payload["origin_node"]:
+        raise ValueError(f"pôvod záznamu {op['ticket_id']} sa nesmie meniť ({local['origin_node']} -> {payload['origin_node']})")
     # Prijmeme len novšiu verziu; staršia znamená, že operácie prišli v nesprávnom poradí.
     applied = local is None or payload["version"] > local["version"]
     if applied:
@@ -63,7 +69,7 @@ def apply_ops(conn, ops: list[dict]) -> list[str]:
                 _apply_one(conn, op)
             acked.append(op["op_id"])
         except Exception as exc:
-            log.error("operáciu %s sa nepodarilo spracovať: %s", op.get("op_id"), exc)
+            log.error("operáciu %s sa nepodarilo spracovať alebo bola odmietnutá: %s", op.get("op_id"), exc)
     return acked
 
 
@@ -121,6 +127,9 @@ def push_to_peer(peer: str, url: str) -> dict:
         while True:
             batch = _fetch_batch(conn, peer)
             if not batch:
+                # Nič nečaká: bez kontroly by sync "uspel" aj s odpojeným peerom, preto overíme aspoň jeho dostupnosť.
+                if sent == 0 and not _is_online(url):
+                    error = "uzol nedostupný (nič nečaká)"
                 break
             ids = [op["op_id"] for op in batch]
             sent += len(batch)
@@ -212,4 +221,5 @@ def node_status(check_peers: bool = True) -> dict:
         for name, url in config.PEERS.items()
     }
     return {"node": config.NODE_ID, "peers": peers, "manifest_hash": manifest["manifest_hash"],
-            "count_active": manifest["count_active"], "count_deleted": manifest["count_deleted"]}
+            "count_active": manifest["count_active"], "count_deleted": manifest["count_deleted"],
+            "checksum_errors": len(manifest["checksum_errors"])}

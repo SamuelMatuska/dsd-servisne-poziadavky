@@ -41,7 +41,13 @@ def _count_word(n: int) -> str:
     return f"{n} operácií čaká"
 
 
-templates.env.globals.update(node=config.NODE_ID, priorities=PRIORITIES, statuses=STATUSES, all_nodes="ABC")
+def ui_ports(base: int) -> dict[str, int]:
+    """Port UI každého uzla: A = základ + 1, B = základ + 2, C = základ + 3."""
+    return {name: base + i for i, name in enumerate("ABC", start=1)}
+
+
+templates.env.globals.update(node=config.NODE_ID, priorities=PRIORITIES, statuses=STATUSES, all_nodes="ABC",
+                             ui_ports=ui_ports(config.UI_PORT_BASE), logs_port=config.LOGS_PORT)
 templates.env.filters["time"] = _fmt_time
 
 
@@ -188,7 +194,7 @@ def sync_now(request: Request):
     for r in outcome["results"]:
         if not r["ok"]:
             n = r["pending"]
-            queue = f", {_count_word(n)} v outboxe" if n else ""
+            queue = f", {_count_word(n)} v outboxe" if n else " (v outboxe nič nečaká)"
             messages.append({"kind": "error", "text": f"Synchronizácia zlyhala – uzol {r['peer']} nedostupný{queue}.",
                              "detail": r["error"]})
     if not messages:

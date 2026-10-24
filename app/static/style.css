@@ -111,6 +111,7 @@ tr.offline > * { background: #fdf6f6; }
 .err { max-width: 18rem; overflow-wrap: anywhere; color: var(--bad); font-size: .875rem; }
 .match.ok { color: var(--ok); font-weight: 650; }
 .match.bad { color: var(--bad); font-weight: 650; }
+.cserr { color: var(--bad); font-weight: 700; }
 .stale { opacity: .55; transition: opacity .2s; } /* obnovenie zlyhalo – ukazujeme posledné známe dáta */
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

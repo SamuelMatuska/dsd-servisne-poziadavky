@@ -11,8 +11,10 @@ from app import config
 log = logging.getLogger("db")
 
 # open=False: pool sa otvorí až v init_schema(), ktorá počká, kým databáza naštartuje.
+# check: pred vydaním spojenia z poolu sa overí, že žije; po reštarte samotnej DB sa pokazené spojenia zahodia
+# a pool otvorí nové, takže požiadavka nedostane 500.
 pool = ConnectionPool(config.DATABASE_URL, min_size=1, max_size=10, open=False,
-                      kwargs={"row_factory": dict_row})
+                      kwargs={"row_factory": dict_row}, check=ConnectionPool.check_connection)
 
 SCHEMA_SQL = (Path(__file__).parent / "schema.sql").read_text(encoding="utf-8")
 SCHEMA_LOCK = 727001  # advisory zámok, aby dva procesy (api, worker) nespúšťali schému naraz

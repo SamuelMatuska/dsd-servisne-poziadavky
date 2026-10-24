@@ -17,7 +17,7 @@
       <nav aria-label="Hlavná navigácia">
         <a href="/" {% if active == 'tickets' %}aria-current="page"{% endif %}>Požiadavky</a>
         <a href="/status" {% if active == 'status' %}aria-current="page"{% endif %}>Stav uzlov</a>
-        <a href="http://{{ request.url.hostname }}:9999/" target="_blank" rel="noopener">Logy (Dozzle)</a>
+        <a href="http://{{ request.url.hostname }}:{{ logs_port }}/" target="_blank" rel="noopener">Logy (Dozzle)</a>
       </nav>
     </div>
   </header>
@@ -26,8 +26,8 @@
   </main>
   <footer class="wrap foot">
     <p>Otvoriť iný uzol:
-      {% for n, port in (("A", 8001), ("B", 8002), ("C", 8003)) %}
-        <a href="http://{{ request.url.hostname }}:{{ port }}/"><span class="dot" data-node="{{ n }}"></span>{{ n }}</a>
+      {% for n in all_nodes %}
+        <a href="http://{{ request.url.hostname }}:{{ ui_ports[n] }}/"><span class="dot" data-node="{{ n }}"></span>{{ n }}</a>
       {% endfor %}
     </p>
   </footer>

@@ -1,5 +1,5 @@
 # 3 uzly (A, B, C) z rovnakého obrazu. Každý uzol = db (PostgreSQL) + api (FastAPI).
-# Dozzle = webové zobrazenie logov všetkých kontajnerov (http://localhost:9999).
+# Dozzle = webové zobrazenie logov všetkých kontajnerov (http://localhost:9999, len z tohto počítača).
 # Worker = rovnaký obraz, príkaz `python -m app.worker` (odosiela čakajúce operácie peerom).
 #
 # Siete:
@@ -19,6 +19,7 @@ x-api: &api
 x-worker: &worker
   build: .
   command: ["python", "-m", "app.worker"]
+  init: true  # PID 1 = tini: preposiela SIGTERM workeru, takže `stop`/`kill 1` neodkladá 10 s a kontajner sa hneď obnoví
   restart: unless-stopped
   # Worker nemá HTTP, preto healthcheck kontroluje "heartbeat" súbor, ktorý worker obnovuje v každom cykle.
   healthcheck:
@@ -149,11 +150,11 @@ services:
 
   # ---------- centralizované logy ----------
   # Dozzle zobrazuje logy všetkých kontajnerov (api aj worker všetkých uzlov) na jednom mieste.
-  # Číta ich cez Docker socket (len na čítanie). Host port 9999 (8080 býva obsadený).
+  # Číta ich cez Docker socket (len na čítanie). Host port 9999 (8080 býva obsadený), viazaný len na localhost.
   dozzle:
     image: amir20/dozzle:v11.3.5
     restart: unless-stopped
-    ports: ["9999:8080"]
+    ports: ["127.0.0.1:9999:8080"]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
 

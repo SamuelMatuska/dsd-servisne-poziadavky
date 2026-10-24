@@ -44,3 +44,18 @@ def test_manifest_counts_tombstones():
     m = build_manifest(rows)
     assert (m["count_total"], m["count_active"], m["count_deleted"]) == (2, 1, 1)
     assert m["items"][1]["deleted"] is True
+
+
+def test_manifest_detects_tampered_row_and_hashes_recomputed_checksum():
+    good = _ticket(id="00000000-0000-0000-0000-000000000001")
+    tampered = {**_ticket(id="00000000-0000-0000-0000-000000000002"), "title": "zmenené priamo v DB"}  # checksum je starý
+    m = build_manifest([good, tampered])
+    assert m["checksum_errors"] == [tampered["id"]]
+    # v manifeste je prepočítaný checksum (nie uložený), takže poškodený uzol má iný hash než zdravý
+    item = next(i for i in m["items"] if i["id"] == tampered["id"])
+    assert item["checksum"] == compute_checksum(tampered) != tampered["checksum"]
+    assert m["manifest_hash"] != build_manifest([good, _ticket(id=tampered["id"])])["manifest_hash"]
+
+
+def test_manifest_without_tampering_has_no_checksum_errors():
+    assert build_manifest([_ticket()])["checksum_errors"] == []

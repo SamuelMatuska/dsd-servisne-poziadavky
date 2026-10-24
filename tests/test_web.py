@@ -99,3 +99,31 @@ def test_status_panel_and_sync_button_show_offline_node(node_a, node_b, node_c):
         partition("heal", "b")
     wait_until(lambda: len({manifest_hash(n) for n in (node_a, node_b, node_c)}) == 1, timeout=25)
     wait_until(lambda: node_a.get("/status?partial=1").text.count("zhoduje sa") == 2)
+
+
+def test_status_panel_shows_checksum_errors_column(node_a):
+    assert node_a.get("/api/status?quick=true").json()["checksum_errors"] == 0
+    panel = node_a.get("/status?partial=1").text
+    assert "Chyby checksumu" in panel and "cserr" not in panel  # červeno len pri chybe
+
+
+def test_ui_ports_follow_base_port():
+    from app.web import ui_ports
+    assert ui_ports(8000) == {"A": 8001, "B": 8002, "C": 8003}
+    assert ui_ports(18000) == {"A": 18001, "B": 18002, "C": 18003}
+
+
+def test_footer_links_use_configured_ports(node_a):
+    page = node_a.get("/").text
+    assert ":8001/" in page and ":8002/" in page and ":8003/" in page and ":9999/" in page
+
+
+def test_sync_button_with_nothing_pending_but_peer_down_reports_unreachable(node_a, node_b, node_c):
+    wait_until(lambda: len({manifest_hash(n) for n in (node_a, node_b, node_c)}) == 1)
+    partition("cut", "b")
+    try:
+        r = node_c.post("/status/sync")  # C nemá pre B nič čakajúce, ale B nie je dostupný
+        assert "uzol B nedostupný" in r.text and "nič nečaká" in r.text and 'class="msg error"' in r.text
+    finally:
+        partition("heal", "b")
+    wait_until(lambda: node_c.get("/status?partial=1").text.count("zhoduje sa") == 2, timeout=25)

@@ -32,17 +32,19 @@ def compute_checksum(t: dict) -> str:
 
 def build_manifest(rows: list[dict]) -> dict:
     """Manifest uzla: počty + zoznam (id, origin, version, deleted, checksum) zoradený podľa id
-    a manifest_hash z celého zoznamu. Zhodné uzly majú zhodný manifest_hash."""
-    items = sorted(
-        (
-            {
-                "id": r["id"], "origin_node": r["origin_node"], "version": r["version"],
-                "deleted": r["deleted"], "checksum": r["checksum"],
-            }
-            for r in rows
-        ),
-        key=lambda i: i["id"],
-    )
+    a manifest_hash z celého zoznamu. Zhodné uzly majú zhodný manifest_hash.
+
+    Checksum sa tu PREPOČÍTA z polí záznamu (nie z uloženého stĺpca). Ak niekto zmení riadok priamo v DB,
+    jeho uložený checksum prestane sedieť: ID takého záznamu sa objaví v `checksum_errors`
+    a hash uzla sa líši od zdravých uzlov."""
+    items, checksum_errors = [], []
+    for r in rows:
+        actual = compute_checksum(r)
+        if actual != r["checksum"]:
+            checksum_errors.append(r["id"])
+        items.append({"id": r["id"], "origin_node": r["origin_node"], "version": r["version"],
+                      "deleted": r["deleted"], "checksum": actual})
+    items.sort(key=lambda i: i["id"])
     lines = [f"{i['id']}|{i['origin_node']}|{i['version']}|{i['deleted']}|{i['checksum']}" for i in items]
     deleted = sum(1 for i in items if i["deleted"])
     return {
@@ -50,6 +52,7 @@ def build_manifest(rows: list[dict]) -> dict:
         "count_total": len(items),
         "count_active": len(items) - deleted,
         "count_deleted": deleted,
+        "checksum_errors": sorted(checksum_errors),
         "items": items,
         "manifest_hash": hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest(),
     }
