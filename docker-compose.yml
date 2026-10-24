@@ -1,0 +1,98 @@
+# 3 uzly (A, B, C) z rovnakého obrazu. Každý uzol = db (PostgreSQL) + api (FastAPI).
+# Worker (synchronizácia) pribudne v Task 2.
+#
+# Siete:
+#   cluster      – medziuzlová sieť (api všetkých uzlov); jej odpojením simulujeme výpadok uzla
+#   net_a|b|c    – interná sieť uzla (api <-> db); db nie je dostupná z iných uzlov
+
+x-api: &api
+  build: .
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)"]
+    interval: 5s
+    timeout: 3s
+    retries: 5
+    start_period: 5s
+
+x-db: &db
+  image: postgres:16
+  restart: unless-stopped
+  environment:
+    POSTGRES_USER: tickets
+    POSTGRES_PASSWORD: tickets
+    POSTGRES_DB: tickets
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -U tickets -d tickets"]
+    interval: 3s
+    timeout: 3s
+    retries: 10
+
+services:
+  # ---------- uzol A ----------
+  node-a-db:
+    <<: *db
+    volumes: [db_a:/var/lib/postgresql/data]
+    networks: [net_a]
+
+  node-a-api:
+    <<: *api
+    environment:
+      NODE_ID: A
+      PEERS: "B=http://node-b-api:8000,C=http://node-c-api:8000"
+      DATABASE_URL: postgresql://tickets:tickets@node-a-db:5432/tickets
+      NODE_TOKEN: ${NODE_TOKEN:-dev-token}
+      SYNC_INTERVAL: ${SYNC_INTERVAL:-2}
+    ports: ["8001:8000"]
+    depends_on:
+      node-a-db: {condition: service_healthy}
+    networks: [net_a, cluster]
+
+  # ---------- uzol B ----------
+  node-b-db:
+    <<: *db
+    volumes: [db_b:/var/lib/postgresql/data]
+    networks: [net_b]
+
+  node-b-api:
+    <<: *api
+    environment:
+      NODE_ID: B
+      PEERS: "A=http://node-a-api:8000,C=http://node-c-api:8000"
+      DATABASE_URL: postgresql://tickets:tickets@node-b-db:5432/tickets
+      NODE_TOKEN: ${NODE_TOKEN:-dev-token}
+      SYNC_INTERVAL: ${SYNC_INTERVAL:-2}
+    ports: ["8002:8000"]
+    depends_on:
+      node-b-db: {condition: service_healthy}
+    networks: [net_b, cluster]
+
+  # ---------- uzol C ----------
+  node-c-db:
+    <<: *db
+    volumes: [db_c:/var/lib/postgresql/data]
+    networks: [net_c]
+
+  node-c-api:
+    <<: *api
+    environment:
+      NODE_ID: C
+      PEERS: "A=http://node-a-api:8000,B=http://node-b-api:8000"
+      DATABASE_URL: postgresql://tickets:tickets@node-c-db:5432/tickets
+      NODE_TOKEN: ${NODE_TOKEN:-dev-token}
+      SYNC_INTERVAL: ${SYNC_INTERVAL:-2}
+    ports: ["8003:8000"]
+    depends_on:
+      node-c-db: {condition: service_healthy}
+    networks: [net_c, cluster]
+
+volumes:
+  db_a:
+  db_b:
+  db_c:
+
+networks:
+  cluster:
+  net_a:
+  net_b:
+  net_c:
