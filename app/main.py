@@ -4,11 +4,13 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException
+import secrets
+
+from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StringConstraints
 
-from app import config, tickets
+from app import config, replication, tickets
 from app.db import init_schema, pool
 from app.integrity import build_manifest
 
@@ -112,3 +114,33 @@ def delete_ticket(ticket_id: UUID):
 def manifest():
     with pool.connection() as conn:
         return build_manifest(tickets.list_tickets(conn, include_deleted=True))
+
+
+class ReplicateBody(BaseModel):
+    ops: list[dict]
+
+
+@app.post("/internal/replicate")
+def replicate(body: ReplicateBody, x_node_token: Annotated[str | None, Header()] = None):
+    """Príjem operácií od iného uzla. Chránené zdieľaným tokenom (len uzly klastra smú zapisovať)."""
+    if not secrets.compare_digest((x_node_token or "").encode(), config.NODE_TOKEN.encode()):
+        raise HTTPException(401, "Neplatný token uzla")
+    with pool.connection() as conn:
+        return {"acked": replication.apply_ops(conn, body.ops)}
+
+
+@app.post("/api/sync")
+def sync_now():
+    """Manuálna synchronizácia: okamžitý push všetkým peerom. Ak peer nie je dostupný a čakajú preň
+    operácie, vrátime 503 – operácie ostávajú v outboxe a doručia sa neskôr (bezpečné zlyhanie)."""
+    results = replication.sync_all()
+    failed = [r["peer"] for r in results if not r["ok"] and r["pending"] > 0]
+    if failed:
+        return JSONResponse({"detail": f"Uzly nedostupné, operácie ostávajú vo fronte: {', '.join(failed)}",
+                             "results": results}, status_code=503)
+    return {"results": results}
+
+
+@app.get("/api/status")
+def status():
+    return replication.node_status()

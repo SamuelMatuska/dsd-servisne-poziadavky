@@ -1,5 +1,5 @@
 # 3 uzly (A, B, C) z rovnakého obrazu. Každý uzol = db (PostgreSQL) + api (FastAPI).
-# Worker (synchronizácia) pribudne v Task 2.
+# Worker = rovnaký obraz, príkaz `python -m app.worker` (odosiela čakajúce operácie peerom).
 #
 # Siete:
 #   cluster      – medziuzlová sieť (api všetkých uzlov); jej odpojením simulujeme výpadok uzla
@@ -14,6 +14,18 @@ x-api: &api
     timeout: 3s
     retries: 5
     start_period: 5s
+
+x-worker: &worker
+  build: .
+  command: ["python", "-m", "app.worker"]
+  restart: unless-stopped
+  # Worker nemá HTTP, preto healthcheck kontroluje "heartbeat" súbor, ktorý worker obnovuje v každom cykle.
+  healthcheck:
+    test: ["CMD", "python", "-c", "import os,sys,time; sys.exit(0 if time.time()-os.path.getmtime('/tmp/worker_heartbeat')<30 else 1)"]
+    interval: 10s
+    timeout: 3s
+    retries: 3
+    start_period: 15s
 
 x-db: &db
   image: postgres:16
@@ -46,7 +58,23 @@ services:
     ports: ["8001:8000"]
     depends_on:
       node-a-db: {condition: service_healthy}
-    networks: [net_a, cluster]
+    networks:
+      net_a: {gw_priority: 10}  # brána a publikované porty idú cez internú sieť uzla
+      cluster:
+
+  node-a-worker:
+    <<: *worker
+    environment:
+      NODE_ID: A
+      PEERS: "B=http://node-b-api:8000,C=http://node-c-api:8000"
+      DATABASE_URL: postgresql://tickets:tickets@node-a-db:5432/tickets
+      NODE_TOKEN: ${NODE_TOKEN:-dev-token}
+      SYNC_INTERVAL: ${SYNC_INTERVAL:-2}
+    depends_on:
+      node-a-db: {condition: service_healthy}
+    networks:
+      net_a: {gw_priority: 10}  # brána a publikované porty idú cez internú sieť uzla
+      cluster:
 
   # ---------- uzol B ----------
   node-b-db:
@@ -65,7 +93,23 @@ services:
     ports: ["8002:8000"]
     depends_on:
       node-b-db: {condition: service_healthy}
-    networks: [net_b, cluster]
+    networks:
+      net_b: {gw_priority: 10}  # brána a publikované porty idú cez internú sieť uzla
+      cluster:
+
+  node-b-worker:
+    <<: *worker
+    environment:
+      NODE_ID: B
+      PEERS: "A=http://node-a-api:8000,C=http://node-c-api:8000"
+      DATABASE_URL: postgresql://tickets:tickets@node-b-db:5432/tickets
+      NODE_TOKEN: ${NODE_TOKEN:-dev-token}
+      SYNC_INTERVAL: ${SYNC_INTERVAL:-2}
+    depends_on:
+      node-b-db: {condition: service_healthy}
+    networks:
+      net_b: {gw_priority: 10}  # brána a publikované porty idú cez internú sieť uzla
+      cluster:
 
   # ---------- uzol C ----------
   node-c-db:
@@ -84,7 +128,23 @@ services:
     ports: ["8003:8000"]
     depends_on:
       node-c-db: {condition: service_healthy}
-    networks: [net_c, cluster]
+    networks:
+      net_c: {gw_priority: 10}  # brána a publikované porty idú cez internú sieť uzla
+      cluster:
+
+  node-c-worker:
+    <<: *worker
+    environment:
+      NODE_ID: C
+      PEERS: "A=http://node-a-api:8000,B=http://node-b-api:8000"
+      DATABASE_URL: postgresql://tickets:tickets@node-c-db:5432/tickets
+      NODE_TOKEN: ${NODE_TOKEN:-dev-token}
+      SYNC_INTERVAL: ${SYNC_INTERVAL:-2}
+    depends_on:
+      node-c-db: {condition: service_healthy}
+    networks:
+      net_c: {gw_priority: 10}  # brána a publikované porty idú cez internú sieť uzla
+      cluster:
 
 volumes:
   db_a:

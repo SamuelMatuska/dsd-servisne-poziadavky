@@ -1,0 +1,191 @@
+"""Replikácia medzi uzlami (at-least-once + idempotentný príjem).
+
+Princíp: každá zmena sa najprv bezpečne uloží do outboxu (v tej istej transakcii ako zmena dát).
+Odosielateľ ju posiela peerom, kým nedostane potvrdenie (ack). Príjemca si pamätá spracované op_id
+v inboxe, takže opakované doručenie nespôsobí duplicitu. Takto uzly konvergujú aj po výpadku."""
+import logging
+
+import httpx
+
+from app import config, tickets
+from app.db import pool
+from app.integrity import build_manifest, compute_checksum
+
+log = logging.getLogger("replication")
+
+BATCH_SIZE = 100       # max. počet operácií v jednej požiadavke
+PUSH_TIMEOUT = 3       # s – čakanie na odpoveď peera
+HEALTH_TIMEOUT = 1     # s – kontrola, či peer žije
+SYNC_LOCK = 42         # pg_advisory_lock: worker a /api/sync nepošlú tú istú dávku naraz
+
+
+# ---------------------------------------------------------------- príjem
+
+def _is_valid(op: dict) -> bool:
+    """Operácia je dôveryhodná, len ak checksum zodpovedá obsahu a hlavička súhlasí s payloadom."""
+    try:
+        p = op["payload"]
+        return (compute_checksum(p) == p["checksum"]
+                and p["id"] == op["ticket_id"] and p["version"] == op["version"])
+    except (KeyError, TypeError):
+        return False
+
+
+def _apply_one(conn, op: dict) -> None:
+    """Spracuje jednu operáciu v rámci transakcie volajúceho."""
+    payload = op["payload"]
+    # Zámok na ticket_id aj pre záznam, ktorý ešte neexistuje (FOR UPDATE by nemal čo zamknúť).
+    conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (op["ticket_id"],))
+    if conn.execute("SELECT 1 FROM inbox WHERE op_id = %s", (op["op_id"],)).fetchone():
+        return  # už spracované -> idempotencia, len znova potvrdíme
+    local = conn.execute("SELECT version FROM tickets WHERE id = %s FOR UPDATE", (op["ticket_id"],)).fetchone()
+    # Prijmeme len novšiu verziu; staršia znamená, že operácie prišli v nesprávnom poradí.
+    applied = local is None or payload["version"] > local["version"]
+    if applied:
+        tickets._save(conn, payload)
+    conn.execute(
+        "INSERT INTO inbox (op_id, source_node, op_type, ticket_id, applied) VALUES (%s, %s, %s, %s, %s)",
+        (op["op_id"], op["source_node"], op["op_type"], op["ticket_id"], applied),
+    )
+
+
+def apply_ops(conn, ops: list[dict]) -> list[str]:
+    """Aplikuje prijaté operácie a vráti op_id, ktoré môže odosielateľ považovať za doručené.
+    Každá operácia má vlastnú transakciu, aby chyba jednej nezrušila ostatné."""
+    acked = []
+    for op in ops:
+        if not _is_valid(op):
+            log.warning("operácia %s odmietnutá: neplatný checksum alebo hlavička", op.get("op_id"))
+            continue  # nepotvrdíme -> odosielateľ ju skúsi znova
+        try:
+            with conn.transaction():
+                _apply_one(conn, op)
+            acked.append(op["op_id"])
+        except Exception as exc:
+            log.error("operáciu %s sa nepodarilo spracovať: %s", op.get("op_id"), exc)
+    return acked
+
+
+# ---------------------------------------------------------------- odoslanie
+
+def _fetch_batch(conn, peer: str) -> list[dict]:
+    rows = conn.execute(
+        """SELECT o.op_id::text AS op_id, o.op_type, o.ticket_id::text AS ticket_id, o.version, o.payload
+           FROM outbox o JOIN outbox_delivery d USING (op_id)
+           WHERE d.target_node = %s AND d.delivered_at IS NULL
+           ORDER BY o.seq LIMIT %s""",
+        (peer, BATCH_SIZE),
+    ).fetchall()
+    return [{**r, "source_node": config.NODE_ID} for r in rows]
+
+
+def _mark_delivered(conn, peer: str, op_ids: list[str]) -> None:
+    conn.execute(
+        "UPDATE outbox_delivery SET delivered_at = now(), last_error = NULL "
+        "WHERE target_node = %s AND op_id = ANY(%s::uuid[])",
+        (peer, op_ids),
+    )
+
+
+def _mark_failed(conn, peer: str, op_ids: list[str], error: str) -> None:
+    """Operácia ostáva v outboxe (nikdy sa nemaže pri chybe); zaznamenáme len pokus a dôvod."""
+    conn.execute(
+        "UPDATE outbox_delivery SET attempts = attempts + 1, last_error = %s "
+        "WHERE target_node = %s AND op_id = ANY(%s::uuid[])",
+        (error, peer, op_ids),
+    )
+
+
+def _post_batch(url: str, ops: list[dict]) -> list[str]:
+    r = httpx.post(f"{url}/internal/replicate", json={"ops": ops}, headers={"X-Node-Token": config.NODE_TOKEN},
+                   timeout=PUSH_TIMEOUT)
+    r.raise_for_status()
+    return r.json()["acked"]
+
+
+def pending_counts(conn) -> dict[str, int]:
+    """Počet nedoručených operácií per peer (0 aj pre peerov bez čakajúcich operácií)."""
+    counts = dict.fromkeys(config.PEERS, 0)
+    rows = conn.execute("SELECT target_node, count(*) AS n FROM outbox_delivery "
+                        "WHERE delivered_at IS NULL GROUP BY target_node").fetchall()
+    counts.update({r["target_node"]: r["n"] for r in rows})
+    return counts
+
+
+def push_to_peer(peer: str, url: str) -> dict:
+    """Pošle peerovi všetky čakajúce operácie po dávkach (podľa seq). Pri chybe operácie ostanú v outboxe."""
+    sent = acked_total = 0
+    error = None
+    with pool.connection() as conn:
+        while True:
+            batch = _fetch_batch(conn, peer)
+            if not batch:
+                break
+            ids = [op["op_id"] for op in batch]
+            sent += len(batch)
+            try:
+                acked = _post_batch(url, batch)
+            except Exception as exc:
+                error = f"{type(exc).__name__}: {exc}"
+                _mark_failed(conn, peer, ids, error)
+                conn.commit()
+                break
+            _mark_delivered(conn, peer, acked)
+            conn.commit()  # potvrdenie zapíšeme hneď; keby proces spadol, najviac sa dávka pošle znova (idempotencia)
+            acked_total += len(acked)
+            if len(acked) < len(ids):
+                error = f"peer nepotvrdil {len(ids) - len(acked)} operácií"
+                _mark_failed(conn, peer, [i for i in ids if i not in acked], error)
+                conn.commit()
+                break
+            if len(batch) < BATCH_SIZE:
+                break
+        pending = pending_counts(conn).get(peer, 0)
+    return {"peer": peer, "ok": error is None, "sent": sent, "acked": acked_total,
+            "pending": pending, "error": error}
+
+
+def sync_all(only: list[str] | None = None) -> list[dict]:
+    """Pošle čakajúce operácie všetkým peerom (alebo len vybraným). Zámok zabráni súbehu workera a /api/sync.
+    Chyba jedného peera neblokuje ostatných."""
+    results = []
+    with pool.connection() as lock_conn:
+        lock_conn.execute("SELECT pg_advisory_lock(%s)", (SYNC_LOCK,))
+        try:
+            for peer, url in config.PEERS.items():
+                if only is None or peer in only:
+                    results.append(push_to_peer(peer, url))
+        finally:
+            lock_conn.execute("SELECT pg_advisory_unlock(%s)", (SYNC_LOCK,))
+    return results
+
+
+# ---------------------------------------------------------------- stav
+
+def _is_online(url: str) -> bool:
+    try:
+        return httpx.get(f"{url}/health", timeout=HEALTH_TIMEOUT).status_code == 200
+    except httpx.HTTPError:
+        return False
+
+
+def _last_errors(conn) -> dict[str, str | None]:
+    rows = conn.execute(
+        "SELECT DISTINCT ON (target_node) target_node, last_error FROM outbox_delivery "
+        "WHERE delivered_at IS NULL AND last_error IS NOT NULL ORDER BY target_node, attempts DESC"
+    ).fetchall()
+    return {r["target_node"]: r["last_error"] for r in rows}
+
+
+def node_status() -> dict:
+    """Stav tohto uzla a jeho peerov pre stavový panel."""
+    with pool.connection() as conn:
+        pending = pending_counts(conn)
+        errors = _last_errors(conn)
+        manifest = build_manifest(tickets.list_tickets(conn, include_deleted=True))
+    peers = {
+        name: {"url": url, "online": _is_online(url), "pending": pending[name], "last_error": errors.get(name)}
+        for name, url in config.PEERS.items()
+    }
+    return {"node": config.NODE_ID, "peers": peers, "manifest_hash": manifest["manifest_hash"],
+            "count_active": manifest["count_active"], "count_deleted": manifest["count_deleted"]}
