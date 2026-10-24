@@ -150,7 +150,7 @@ replikácia, idempotencia (rovnaká dávka 2×), nesprávne poradie, tombstone, 
 zlý checksum a nesúhlasný pôvod, bezpečné zlyhanie `/api/sync` (503), prežitie reštartu databázy, webové UI. Testy
 čítajú `NODE_TOKEN` z prostredia alebo z `.env`. Proti VM ide len replikačná časť, ktorá nepotrebuje Docker na tomto
 počítači: `NODE_A_URL=http://localhost:18001 NODE_B_URL=http://localhost:18002 NODE_C_URL=http://localhost:18003
-.venv/bin/python -m pytest tests/test_replication.py -k 'not peer_down and not lock and not restart'`
+.venv/bin/python -m pytest tests/test_replication.py -k 'not peer_down and not already_running and not restart'`
 (ostatné testy odpájajú uzol cez `scripts/partition.sh` a reštartujú kontajnery cez lokálny Compose).
 
 ## Demo (jednotný test obhajoby)

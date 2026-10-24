@@ -38,7 +38,7 @@ kontajnerov (`docker service update --force dsd_node-b-db dsd_node-b-worker`), t
 
 ## Overené (2026-10-24)
 
-- replikačné testy `NODE_A_URL=http://localhost:18001 NODE_B_URL=… NODE_C_URL=… pytest tests/test_replication.py -k 'not peer_down and not lock and not restart'`
+- replikačné testy `NODE_A_URL=http://localhost:18001 NODE_B_URL=… NODE_C_URL=… pytest tests/test_replication.py -k 'not peer_down and not already_running and not restart'`
   (ostatné testy používajú lokálny Compose),
 - `scripts/demo.sh --vm` – 10 krokov PASS (krok 1 vypíše `docker node ls` a `docker stack ps`),
 - `cut b` → zápis na A aj B, `POST /api/sync` na A vráti 503, B má 1 čakajúcu operáciu → `heal b` → zhodný `manifest_hash` na A, B, C,
