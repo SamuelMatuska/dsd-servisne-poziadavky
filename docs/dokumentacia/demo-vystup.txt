@@ -1,0 +1,143 @@
+Spustené: 2026-12-06 20:10:17
+
+━━ Krok 1/10 – Spustenie uzlov A, B, C
+   Tri uzly (api + worker + databáza s vlastným volume) z jedného obrazu; líšia sa len NODE_ID a PEERS.
+   docker compose up -d --build
+   PASS uzol A je zdravý (http://localhost:8001/health)
+   PASS uzol B je zdravý (http://localhost:8002/health)
+   PASS uzol C je zdravý (http://localhost:8003/health)
+   UI: A http://localhost:8001   B http://localhost:8002   C http://localhost:8003   stavový panel: http://localhost:8001/status   logy (Dozzle): http://localhost:9999
+   => krok PASS
+
+━━ Krok 2/10 – Vytvorenie záznamu na A a overenie replikácie na B a C
+   Zápis ide len do lokálnej DB uzla A + outboxu; worker ho do ~2 s doručí ostatným.
+   vytvorené na A: T1 ae08b4b1-6020-4a10-bdf3-1f1ce9fb8b13, T0 f6606e81-b472-4224-ab30-0c1d516c6bd7 (T0 zmažeme v kroku 4)
+   PASS T1 je na B (verzia 1)
+   PASS T1 je na C (verzia 1)
+   PASS T0 je na B (verzia 1)
+   PASS T0 je na C (verzia 1)
+   replikácia trvala ~4 s
+   => krok PASS
+
+━━ Krok 3/10 – Odpojenie uzla B od siete
+   Odpojíme B od medziuzlovej siete. Jeho UI a databáza ostávajú, uzol len nevidí A a C.
+   PASS B stále odpovedá lokálne (/health)
+   PASS A vidí uzol B ako offline
+   => krok PASS
+
+━━ Krok 4/10 – Rozdielne údaje na A aj B počas výpadku
+   A: nový záznam, úprava T1 (v2) a zmazanie T0. B: vlastný nový záznam a pokus upraviť cudzí T1 (403). Každý uzol pracuje len s lokálnou DB.
+   PASS A: úprava záznamu ae08b4b1-6020-4a10-bdf3-1f1ce9fb8b13 -> verzia 2 (HTTP 200)
+   PASS A: zmazanie f6606e81-b472-4224-ab30-0c1d516c6bd7 -> tombstone, verzia 2 (HTTP 200)
+   PASS A už f6606e81-b472-4224-ab30-0c1d516c6bd7 nevracia (404)
+   B: PUT cudzieho záznamu ae08b4b1-6020-4a10-bdf3-1f1ce9fb8b13 (vlastník A) -> HTTP 403: Požiadavku môže meniť len uzol, ktorý ju vytvoril (nie B)
+   PASS pravidlo vlastníka: B nesmie meniť záznam uzla A (403)
+   PASS B stále vidí f6606e81-b472-4224-ab30-0c1d516c6bd7 v1 (zmazanie k nemu ešte nedorazilo)
+   A vytvoril be759591-21ae-40f4-9a8a-c713775786c3, B vytvoril 4716c869-e067-4e2a-8e3e-e1aa0165bdcd
+   PASS B ukladá lokálne: vidí svoj záznam
+   PASS A zatiaľ nevidí záznam z B (nie je spojenie)
+   PASS B zatiaľ nevidí nový záznam z A
+   čakajúce operácie v outboxe – A: 6, B: 2
+   PASS B má v outboxe čakajúce operácie
+   => krok PASS
+
+━━ Krok 5/10 – Synchronizácia počas výpadku musí bezpečne zlyhať
+   POST /api/sync na B (a na A) musí vrátiť 503; operácie ostávajú v outboxe, prežijú aj reštart db a workera uzla B.
+   B: POST /api/sync -> HTTP 503: Uzly nedostupné: A, C (čakajúce operácie ostávajú vo fronte)
+   PASS B vrátil 503
+   A: POST /api/sync -> HTTP 503: Uzly nedostupné: B (čakajúce operácie ostávajú vo fronte)
+   PASS A vrátil 503 (B je nedostupný)
+   PASS operácie ostali v outboxe B (nestratili sa)
+   PASS B stále drží svoj záznam
+   reštart docker compose restart node-b-db node-b-worker (B ostáva odpojený)
+   PASS reštart db a workera uzla B prebehol
+   PASS B je po reštarte zdravý (api si po reštarte DB samo otvorí nové spojenie)
+   PASS B: GET /api/tickets hneď po reštarte DB -> 200 (HTTP 200)
+   PASS čakajúce operácie B sú rovnaké pred (2) a po (2) reštarte
+   PASS B je po reštarte stále odpojený (A ho vidí offline)
+   PASS B drží záznam 4716c869-e067-4e2a-8e3e-e1aa0165bdcd aj po reštarte
+   => krok PASS
+
+━━ Krok 6/10 – Obnovenie spojenia
+   Pripojíme B naspäť k medziuzlovej sieti.
+   PASS B je znova zdravý
+   PASS A vidí B znova online (/api/status: peers.B.online == true)
+   => krok PASS
+
+━━ Krok 7/10 – Doplnenie všetkých chýbajúcich operácií
+   Worker po obnovení sám doručí čakajúce operácie (opakuje s oneskorením max. 10 s). Čakáme na zhodu manifestov.
+   PASS manifest_hash je rovnaký na A, B aj C
+   zhoda po ~4 s
+   PASS B má záznam be759591-21ae-40f4-9a8a-c713775786c3 z A (v1)
+   PASS B má upravený ae08b4b1-6020-4a10-bdf3-1f1ce9fb8b13 (v2)
+   PASS A má záznam 4716c869-e067-4e2a-8e3e-e1aa0165bdcd z B (v1)
+   PASS C má záznam 4716c869-e067-4e2a-8e3e-e1aa0165bdcd z B (v1)
+   PASS C má upravený ae08b4b1-6020-4a10-bdf3-1f1ce9fb8b13 (v2)
+   PASS uzol A: f6606e81-b472-4224-ab30-0c1d516c6bd7 je zmazaný (GET -> 404) a v manifeste je tombstone, verzia 2
+   PASS uzol B: f6606e81-b472-4224-ab30-0c1d516c6bd7 je zmazaný (GET -> 404) a v manifeste je tombstone, verzia 2
+   PASS uzol C: f6606e81-b472-4224-ab30-0c1d516c6bd7 je zmazaný (GET -> 404) a v manifeste je tombstone, verzia 2
+   PASS outbox všetkých uzlov je prázdny (všetko potvrdené)
+   => krok PASS
+
+━━ Krok 8/10 – Opakovaná synchronizácia – žiadne duplicity
+   Simulujeme stratené potvrdenie: v outboxe A zrušíme delivered_at, takže sync pošle operácie znova. Inbox (op_id) ich len potvrdí.
+   v outboxe A zrušené potvrdenie u 10 doručení (operácie z tohto behu: T0, T1, T2)
+   PASS potvrdenia boli zrušené (outbox A má čo poslať znova)
+   PASS kolo 1, uzol A: sync HTTP 200 (poslané 10, potvrdené 10)
+   PASS kolo 1, uzol B: sync HTTP 200 (poslané 0, potvrdené 0)
+   PASS kolo 1, uzol C: sync HTTP 200 (poslané 0, potvrdené 0)
+   PASS kolo 2, uzol A: sync HTTP 200 (poslané 0, potvrdené 0)
+   PASS kolo 2, uzol B: sync HTTP 200 (poslané 0, potvrdené 0)
+   PASS kolo 2, uzol C: sync HTTP 200 (poslané 0, potvrdené 0)
+   PASS A poslal operácie znova a peeri ich potvrdili (10 z 10)
+   PASS outbox A je znova prázdny
+   PASS inbox B/C sa nezväčšil (duplicity ignorované): 296/304 -> 296/304
+   PASS počty záznamov a hashe sa nezmenili
+   PASS uzol A: každé ID je v manifeste práve raz
+   PASS uzol B: každé ID je v manifeste práve raz
+   PASS uzol C: každé ID je v manifeste práve raz
+   PASS zmazaný f6606e81-b472-4224-ab30-0c1d516c6bd7 sa opakovaným doručením neobnovil
+   => krok PASS
+
+━━ Krok 9/10 – Porovnanie manifestov, počtov, ID, verzií a kontrolných súčtov
+   Manifest = zoznam (ID, pôvod, verzia, tombstone, checksum) + manifest_hash. Zhodné uzly majú zhodný hash.
+
+   uzol      spolu aktívne  zmazané   manifest_hash
+   A           219      182        37   494d78653114
+   B           219      182        37   494d78653114
+   C           219      182        37   494d78653114
+
+   ID                                     pôvod A      B      C      checksum
+   f6606e81-b472-4224-ab30-0c1d516c6bd7   A      v2 T   v2 T   v2 T   zhodný
+   ae08b4b1-6020-4a10-bdf3-1f1ce9fb8b13   A      v2     v2     v2     zhodný
+   be759591-21ae-40f4-9a8a-c713775786c3   A      v1     v1     v1     zhodný
+   4716c869-e067-4e2a-8e3e-e1aa0165bdcd   B      v1     v1     v1     zhodný
+   (zobrazené len záznamy tohto behu; všetkých 219 záznamov je zahrnutých v hashi)
+   PASS manifest_hash A = B = C (494d78653114)
+   PASS uzol A: prepočítané checksumy zodpovedajú uloženým (checksum_errors je prázdne)
+   PASS uzol B: prepočítané checksumy zodpovedajú uloženým (checksum_errors je prázdne)
+   PASS uzol C: prepočítané checksumy zodpovedajú uloženým (checksum_errors je prázdne)
+   => krok PASS
+
+━━ Krok 10/10 – Reštart uzla B a zachovanie údajov
+   Reštartujeme kontajnery api, db a worker uzla B. Dáta ležia vo volume, takže po štarte musí byť hash rovnaký.
+   reštart: docker compose restart node-b-api node-b-db node-b-worker
+   PASS reštart uzla B prebehol
+   PASS B je po reštarte znova zdravý
+   hash B pred reštartom 494d78653114, po reštarte 494d78653114
+   PASS manifest_hash B sa po reštarte nezmenil
+   PASS záznam 4716c869-e067-4e2a-8e3e-e1aa0165bdcd vytvorený počas výpadku na B stále existuje
+   PASS A, B aj C majú stále rovnaký hash
+   => krok PASS
+
+━━ Doplnok – obnova kontajnera (mimo 10 povinných krokov)
+   zabijeme proces api a worker uzla B; kontajner sa musí sám obnoviť a dáta ostať rovnaké
+   PASS node-b-api: proces zabitý
+   PASS node-b-api: kontajner sa sám obnovil
+   PASS node-b-worker: proces zabitý
+   PASS node-b-worker: kontajner sa sám obnovil
+   PASS B je po obnove znova zdravý
+   PASS A, B aj C majú stále rovnaký hash
+   => krok PASS
+
+VÝSLEDOK: všetkých 10 krokov PASS

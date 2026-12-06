@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="sk"><head><meta charset="utf-8"><title>Distribuovaná evidencia servisných požiadaviek</title>
+<style>
+  @page { size: 1280px 720px; margin: 0; }
+  :root{
+    --ink:#16202e; --muted:#5b6678; --line:#dde3ec; --paper:#ffffff; --tint:#f3f6fa;
+    --night:#121a26; --night2:#1d2838;
+    --a:#2563eb; --b:#ea6a0c; --c:#16a34a; --warn:#b42318; --ok:#15803d;
+    --mono:"SF Mono",Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:#888}
+  body{font-family:-apple-system,"Helvetica Neue",Arial,sans-serif;color:var(--ink);-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .s{width:1280px;height:720px;position:relative;overflow:hidden;background:var(--paper);page-break-after:always;break-after:page;padding:56px 72px}
+  .s.dark{background:var(--night);color:#eef2f8}
+  h1{font-size:44px;line-height:1.12;margin:0 0 14px;font-weight:750;letter-spacing:-.5px}
+  h2{font-size:42px;line-height:1.15;margin:0 0 34px;font-weight:750;letter-spacing:-.3px}
+  p{margin:0}
+  .lead{font-size:24px;line-height:1.45;color:var(--muted);max-width:980px}
+  .dark .lead{color:#b8c3d4}
+  .num{position:absolute;right:40px;bottom:26px;font-size:13px;color:#9aa5b5}
+  .dots{display:inline-flex;gap:8px;vertical-align:middle}
+  .dot{width:14px;height:14px;border-radius:50%;display:inline-block}
+  .dA{background:var(--a)} .dB{background:var(--b)} .dC{background:var(--c)}
+  code,.m{font-family:var(--mono);font-size:.88em;background:#eef2f7;padding:1px 6px;border-radius:5px}
+  .dark code{background:#263246;color:#e8eef8}
+  .grid{display:grid;gap:22px}
+  .card{background:var(--tint);border-radius:18px;padding:28px 30px}
+  .card h3{margin:0 0 10px;font-size:25px}
+  .card p{font-size:20px;line-height:1.45;color:#3b4657}
+  .ic{width:50px;height:50px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:19px;margin-bottom:12px}
+  ul.b{margin:0;padding-left:26px;font-size:23px;line-height:1.5}
+  ul.b li{margin-bottom:14px}
+  .kicker{font-size:15px;letter-spacing:2px;text-transform:uppercase;color:#8fa0b8;font-weight:650;margin-bottom:18px}
+</style></head><body>
+
+<!-- 1 titul -->
+<section class="s dark" style="display:flex;flex-direction:column;justify-content:center">
+  <div class="kicker">Distribuované technológie I · semestrálny projekt · variant 2</div>
+  <h1 style="font-size:58px;max-width:1000px">Distribuovaná evidencia servisných požiadaviek</h1>
+  <p class="lead" style="margin-top:6px">Kontajnerizovaný IS: tri rovnocenné uzly, vlastná databáza na každom uzle, replikácia cez outbox a inbox, práca počas výpadku.</p>
+  <div style="margin-top:46px;display:flex;gap:28px;align-items:center;font-size:20px;color:#d7dfeb">
+    <span class="dots"><span class="dot dA"></span><span class="dot dB"></span><span class="dot dC"></span></span>
+    <span>Samuel Matuška · [meno spolužiaka]</span>
+  </div>
+  <div style="position:absolute;left:72px;bottom:44px;font-size:15px;color:#8fa0b8">Ekonomická univerzita v Bratislave · FHI · KAI · 2026/2027</div>
+</section>
+
+<!-- 2 problém -->
+<section class="s">
+  <h2>Pobočka musí pracovať aj bez spojenia</h2>
+  <div style="display:grid;grid-template-columns:1.15fr 1fr;gap:48px;align-items:start">
+    <div>
+      <p class="lead" style="margin-bottom:26px">Helpdesk firmy s pobočkami: nahlásený problém, priorita, stav a riešiteľ. Každá pobočka má vlastný uzol a vlastnú databázu.</p>
+      <ul class="b">
+        <li>zmena na ľubovoľnom uzle sa dostane na ostatné,</li>
+        <li>pri výpadku siete uzol ďalej vytvára a upravuje záznamy,</li>
+        <li>po pripojení sa všetko samo dorovná, bez duplicít,</li>
+        <li>zhodu dát vieme dokázať, nie len tvrdiť.</li>
+      </ul>
+    </div>
+    <div class="grid" style="grid-template-columns:1fr">
+      <div class="card" style="display:flex;gap:18px;align-items:center"><div class="ic" style="background:var(--a);margin:0">A</div><div><h3 style="margin:0">Uzol A</h3><p>NODE_ID=A · port 8001 / 18001</p></div></div>
+      <div class="card" style="display:flex;gap:18px;align-items:center"><div class="ic" style="background:var(--b);margin:0">B</div><div><h3 style="margin:0">Uzol B</h3><p>NODE_ID=B · port 8002 / 18002</p></div></div>
+      <div class="card" style="display:flex;gap:18px;align-items:center"><div class="ic" style="background:var(--c);margin:0">C</div><div><h3 style="margin:0">Uzol C</h3><p>NODE_ID=C · port 8003 / 18003</p></div></div>
+    </div>
+  </div>
+  <div class="num">2</div>
+</section>
+
+<!-- 3 architektúra -->
+<section class="s">
+  <h2>Jeden obraz, tri uzly, oddelené siete</h2>
+  <img src="../../dokumentacia/img/architektura.png" style="width:1000px;display:block;margin:-4px auto 0">
+  <p style="position:absolute;left:72px;bottom:40px;font-size:16px;color:var(--muted);max-width:1080px">Uzol = <b>api</b> (FastAPI + UI) · <b>worker</b> (posiela operácie) · <b>db</b> (PostgreSQL 16 + volume). Databázu cudzieho uzla nikto nevidí, uzly hovoria len cez HTTP.</p>
+  <div class="num">3</div>
+</section>
+
+<!-- 4 zápis -->
+<section class="s">
+  <h2>Zápis = jedna transakcia, odoslanie neskôr</h2>
+  <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:18px;margin-top:10px;min-height:290px">
+    <div class="card"><div class="ic" style="background:var(--ink)">1</div><h3>Používateľ</h3><p><code>POST /api/tickets</code> na svojom uzle</p></div>
+    <div class="card"><div class="ic" style="background:var(--ink)">2</div><h3>Transakcia</h3><p><code>tickets</code> + <code>outbox</code> + <code>outbox_delivery</code> pre B a C. Všetko alebo nič.</p></div>
+    <div class="card"><div class="ic" style="background:var(--ink)">3</div><h3>Odpoveď 201</h3><p>hneď, bez čakania na ostatné uzly</p></div>
+    <div class="card"><div class="ic" style="background:var(--ink)">4</div><h3>Worker</h3><p>každé 2 s pošle čakajúce operácie podľa <code>seq</code>, po potvrdení <code>delivered_at</code></p></div>
+  </div>
+  <div style="margin-top:34px;display:grid;grid-template-columns:1fr 1fr;gap:22px">
+    <div class="card" style="background:#fdf1f0"><h3 style="color:var(--warn)">Peer nedostupný</h3><p>Operácia sa nemaže: <code>attempts + 1</code>, <code>last_error</code>. Ďalší pokus o 2, 4, 8… max. 10 s.</p></div>
+    <div class="card" style="background:#eef8f1"><h3 style="color:var(--ok)">Prečo outbox</h3><p>Zmena a operácia sa uložia naraz na volume. Nič sa nestratí ani pri páde workera či reštarte DB.</p></div>
+  </div>
+  <div class="num">4</div>
+</section>
+
+<!-- 5 príjem -->
+<section class="s">
+  <h2>Príjem: idempotentne a bez konfliktov</h2>
+  <div class="grid" style="grid-template-columns:1fr 1fr;margin-top:6px;grid-auto-rows:240px">
+    <div class="card"><div class="ic" style="background:var(--a)">↺</div><h3>Inbox podľa <code>op_id</code></h3><p>Doručenie je <i>at-least-once</i>. Druhé doručenie tej istej operácie sa len potvrdí, nič sa nezmení.</p></div>
+    <div class="card"><div class="ic" style="background:var(--b)">v</div><h3>Verzie</h3><p>Prijme sa len vyššia verzia. Operácie v nesprávnom poradí nič nepokazia.</p></div>
+    <div class="card"><div class="ic" style="background:var(--c)">✎</div><h3>Pravidlo vlastníka</h3><p>Meniť a mazať smie len uzol, kde záznam vznikol (<code>origin_node</code>), inak 403. Konflikty nevznikajú.</p></div>
+    <div class="card"><div class="ic" style="background:var(--ink)">✕</div><h3>Tombstone</h3><p>Mazanie = <code>deleted = true</code>, verzia + 1. Zmazanie sa replikuje ako každá iná zmena.</p></div>
+  </div>
+  <div class="num">5</div>
+</section>
+
+<!-- 6 výpadok -->
+<section class="s">
+  <h2>Výpadok uzla B a samočinné dorovnanie</h2>
+  <div style="display:grid;grid-template-columns:250px 1fr;gap:10px 24px;align-items:center;margin-top:-10px">
+    <p style="font-size:19px;line-height:1.4"><b style="color:var(--warn);font-size:22px">Počas výpadku</b><br>A vidí B offline, operácia čaká, <code>/api/sync</code> vráti 503</p>
+    <img src="status-vypadok-tab.png" style="width:100%;border-radius:10px;border:1px solid var(--line)">
+    <p style="font-size:19px;line-height:1.4"><b style="color:var(--ok);font-size:22px">Po pripojení</b><br>worker sám doručí všetko, <code>manifest_hash</code> sa zhoduje</p>
+    <img src="status-po-obnove-tab.png" style="width:100%;border-radius:10px;border:1px solid var(--line)">
+  </div>
+  <div style="display:flex;gap:10px;margin-top:20px;font-size:17px;flex-wrap:nowrap">
+    <span class="card" style="padding:10px 16px">odpojenie siete <code>cluster</code></span><span style="align-self:center">→</span>
+    <span class="card" style="padding:10px 16px">lokálna práca na A aj B</span><span style="align-self:center">→</span>
+    <span class="card" style="padding:10px 16px">sync bezpečne zlyhá</span><span style="align-self:center">→</span>
+    <span class="card" style="padding:10px 16px">pripojenie</span><span style="align-self:center">→</span>
+    <span class="card" style="padding:10px 16px">zhoda za ~4 s</span>
+  </div>
+  <div class="num">6</div>
+</section>
+
+<!-- 7 integrita -->
+<section class="s">
+  <h2>Zhodu dát dokazujeme hashom</h2>
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:40px;align-items:start">
+    <div>
+      <ul class="b">
+        <li><b>ID</b> = UUID vytvorené na uzle, <b>pôvod</b> = <code>origin_node</code></li>
+        <li><b>checksum</b> = SHA-256 kanonického JSON polí záznamu; príjemca ho prepočíta a zlý odmietne</li>
+        <li><b>manifest</b> = (ID, pôvod, verzia, tombstone, checksum) zoradený podľa ID</li>
+        <li><b>manifest_hash</b> = SHA-256 celého manifestu; rovnaký hash = rovnaké dáta</li>
+      </ul>
+    </div>
+    <pre style="margin:0;background:var(--night);color:#dfe7f3;border-radius:16px;padding:26px 28px;font-family:var(--mono);font-size:18px;line-height:1.75"><span style="color:#8fa0b8">$ scripts/demo.sh   # krok 9</span>
+uzol  spolu  aktívne  zmazané  hash
+<span style="color:#7aa7ff">A</span>     219    182      37       494d78653114
+<span style="color:#ffa565">B</span>     219    182      37       494d78653114
+<span style="color:#5fd68a">C</span>     219    182      37       494d78653114
+
+<span style="color:#5fd68a">PASS manifest_hash A = B = C
+PASS checksum_errors je prázdne</span></pre>
+  </div>
+  <div class="num">7</div>
+</section>
+
+<!-- 8 nasadenie -->
+<section class="s">
+  <h2>Nasadenie: Compose aj tri virtuálne stroje</h2>
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:22px;grid-auto-rows:210px">
+    <div class="card"><h3>1 počítač · Docker Compose</h3><p style="margin-bottom:10px">Sieť <code>cluster</code> je bridge, výpadok = <code>docker network disconnect</code>.</p><p><code>docker compose up -d --build</code></p></div>
+    <div class="card"><h3>3 VM · Docker Swarm (plné hodnotenie)</h3><p style="margin-bottom:10px">Lima VM <code>dsd-a|b|c</code>, overlay sieť (VXLAN), uzol X pripnutý na VM X. Výpadok = firewall na UDP 4789.</p><p><code>deploy/vms.sh</code> · <code>deploy/deploy.sh</code></p></div>
+  </div>
+  <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:22px;margin-top:26px;grid-auto-rows:200px">
+    <div class="card"><h3>Health checks</h3><p>api <code>/health</code> (aj DB), db <code>pg_isready</code>, worker heartbeat súbor</p></div>
+    <div class="card"><h3>Obnova</h3><p><code>restart: unless-stopped</code>, v Swarme <code>restart_policy: any</code>; api počká na zdravú DB</p></div>
+    <div class="card"><h3>Logy</h3><p>Dozzle zbiera JSON logy všetkých kontajnerov na jednom mieste</p></div>
+  </div>
+  <div class="num">8</div>
+</section>
+
+<!-- 9 výsledky -->
+<section class="s">
+  <h2>Výsledky overenia</h2>
+  <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:22px;margin-top:20px;grid-auto-rows:230px">
+    <div class="card" style="text-align:left"><div style="font-size:76px;font-weight:800;color:var(--a);line-height:1">10/10</div><p style="margin-top:10px">krokov jednotného testu lokálne (Compose)</p></div>
+    <div class="card"><div style="font-size:76px;font-weight:800;color:var(--b);line-height:1">10/10</div><p style="margin-top:10px">krokov na 3 VM v Docker Swarme</p></div>
+    <div class="card"><div style="font-size:76px;font-weight:800;color:var(--c);line-height:1">60</div><p style="margin-top:10px">automatických testov, všetky prechádzajú</p></div>
+    <div class="card"><div style="font-size:76px;font-weight:800;color:var(--ink);line-height:1">~4 s</div><p style="margin-top:10px">replikácia aj dorovnanie po výpadku</p></div>
+  </div>
+  <p class="lead" style="margin-top:34px">Testy pokrývajú replikáciu, idempotenciu, nesprávne poradie, tombstone, pravidlo vlastníka (403), zlý token (401), zlý checksum, bezpečné zlyhanie sync (503) a reštart databázy. Navyše: pád procesu api a workera, kontajner sa sám obnoví.</p>
+  <div class="num">9</div>
+</section>
+
+<!-- 10 demo -->
+<section class="s dark">
+  <div class="kicker">Živá ukážka · scripts/demo.sh --pause</div>
+  <h2 style="color:#fff">Jednotný test obhajoby</h2>
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:26px 56px;font-size:26px;line-height:1.3;margin-top:14px">
+    <div><b style="color:#7aa7ff">1</b>&nbsp; Spustenie uzlov A, B, C</div>
+    <div><b style="color:#7aa7ff">6</b>&nbsp; Obnovenie spojenia</div>
+    <div><b style="color:#7aa7ff">2</b>&nbsp; Záznam na A sa objaví na B a C</div>
+    <div><b style="color:#7aa7ff">7</b>&nbsp; Doplnenie chýbajúcich operácií</div>
+    <div><b style="color:#7aa7ff">3</b>&nbsp; Odpojenie uzla B</div>
+    <div><b style="color:#7aa7ff">8</b>&nbsp; Opakovaná sync bez duplicít</div>
+    <div><b style="color:#7aa7ff">4</b>&nbsp; Rozdielne údaje na A aj B</div>
+    <div><b style="color:#7aa7ff">9</b>&nbsp; Porovnanie manifestov a checksumov</div>
+    <div><b style="color:#7aa7ff">5</b>&nbsp; Sync počas výpadku bezpečne zlyhá</div>
+    <div><b style="color:#7aa7ff">10</b>&nbsp; Reštart uzla, dáta ostanú</div>
+  </div>
+  <div style="position:absolute;left:72px;bottom:48px;display:flex;gap:16px;font-size:19px;color:#b8c3d4">
+    <span><code>:18001/status</code> panel</span><span>·</span><span><code>:19999</code> logy</span><span>·</span><span>na 1 počítači porty 8001–8003, 9999</span>
+  </div>
+  <div class="num">10</div>
+</section>
+
+<!-- 11 obmedzenia -->
+<section class="s">
+  <h2>Obmedzenia a ďalší rozvoj</h2>
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:30px">
+    <div class="card"><h3>Vedome zjednodušené</h3>
+      <ul class="b" style="font-size:21px">
+        <li>bez prihlasovania používateľov a CSRF</li>
+        <li>jeden zdieľaný token uzlov, bez TLS</li>
+        <li>konflikty vylúčené pravidlom vlastníka, nie riešené</li>
+        <li>úplná replikácia, bez shardingu</li>
+        <li>prázdny uzol sa sám znova nenaplní</li>
+        <li>outbox a inbox sa nečistia</li>
+      </ul></div>
+    <div class="card" style="background:#eef4ff"><h3>Ďalší krok</h3>
+      <ul class="b" style="font-size:21px">
+        <li>anti-entropy: porovnať manifesty a dotiahnuť chýbajúce záznamy</li>
+        <li>čistenie potvrdených operácií</li>
+        <li>TLS a samostatný kľúč pre každý uzol</li>
+        <li>slučovanie zmien pole po poli alebo CRDT</li>
+        <li>metriky (Prometheus, Grafana)</li>
+      </ul></div>
+  </div>
+  <div class="num">11</div>
+</section>
+
+<!-- 12 záver -->
+<section class="s dark" style="display:flex;flex-direction:column;justify-content:center">
+  <span class="dots" style="margin-bottom:26px"><span class="dot dA"></span><span class="dot dB"></span><span class="dot dC"></span></span>
+  <h1 style="font-size:54px">Ďakujeme. Otázky?</h1>
+  <p class="lead" style="margin-top:8px">Outbox v tej istej transakcii · inbox podľa op_id · verzie · tombstone · pravidlo vlastníka · manifest_hash</p>
+</section>
+
+</body></html>
