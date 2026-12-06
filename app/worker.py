@@ -1,4 +1,5 @@
-"""Worker: na pozadí každých SYNC_INTERVAL sekúnd odošle čakajúce operácie peerom.
+"""Worker: na pozadí každých SYNC_INTERVAL sekúnd odošle čakajúce operácie peerom
+a každých ANTI_ENTROPY_INTERVAL sekúnd si stiahne chýbajúce záznamy (anti-entropy).
 Beží z rovnakého obrazu ako api (`python -m app.worker`)."""
 import json
 import sys
@@ -6,7 +7,7 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from app import config, replication
+from app import antientropy, config, replication
 from app.db import init_schema
 
 HEARTBEAT = Path("/tmp/worker_heartbeat")  # healthcheck kontajnera kontroluje čas poslednej zmeny súboru
@@ -23,6 +24,17 @@ def log_result(r: dict) -> None:
         log_event("push", peer=r["peer"], sent=r["sent"], acked=r["acked"], error=r["error"])
 
 
+def run_anti_entropy() -> None:
+    """Pull podľa manifestu od každého peera. Chyba (peer offline...) sa len zaloguje, worker nesmie spadnúť."""
+    for peer, url in config.PEERS.items():
+        try:
+            r = antientropy.reconcile(peer, url)
+        except Exception as exc:  # reconcile chyby zachytáva samo; toto je poistka
+            r = {"peer": peer, "pulled": 0, "error": f"{type(exc).__name__}: {exc}"}
+        if r["pulled"] or r["error"]:  # zhodný manifest nelogujeme
+            log_event("anti_entropy", peer=r["peer"], pulled=r["pulled"], error=r["error"])
+
+
 def next_delay(current: float | None, ok: bool) -> float:
     """Backoff per peer: po chybe sa čakanie zdvojnásobí (max. MAX_BACKOFF), po úspechu sa vráti na základ."""
     if ok:
@@ -35,9 +47,14 @@ def main() -> None:
     log_event("start", peers=list(config.PEERS))
     delay = dict.fromkeys(config.PEERS, config.SYNC_INTERVAL)
     due = dict.fromkeys(config.PEERS, 0.0)  # kedy má byť peer znova na rade
+    next_anti_entropy = 0.0  # prvý pull hneď pri štarte (uzol s prázdnou DB sa doplní), potom každých ANTI_ENTROPY_INTERVAL s
     while True:
         HEARTBEAT.touch()
         now = time.monotonic()
+        if now >= next_anti_entropy:
+            run_anti_entropy()
+            next_anti_entropy = time.monotonic() + config.ANTI_ENTROPY_INTERVAL
+            now = time.monotonic()
         ready = [p for p in config.PEERS if due[p] <= now]
         try:
             outcome = replication.sync_all(only=ready) if ready else {"results": []}

@@ -5,20 +5,24 @@
 #   scripts/demo.sh --vm       3 virtuálne stroje (Docker Swarm): porty 18001–18003
 #   scripts/demo.sh --pause    počká na Enter pred každým krokom (na obhajobu); dá sa spojiť s --vm
 #   scripts/demo.sh --recovery po 10 krokoch navyše zabije kontajnery api a worker uzla B a čaká na ich obnovu
+#   scripts/demo.sh --resync   po 10 krokoch navyše zmaže celú databázu uzla B (aj volume) a čaká, kým sa
+#                              uzol sám doplní od A a C (anti-entropy); spúšťa sa aj s --recovery
 #
-# Požiadavky: bash, curl, jq, docker (a limactl pre --vm). Skript NEMAŽE dáta (žiadne `down -v`).
+# Požiadavky: bash, curl, jq, docker (a limactl pre --vm). Skript nemaže dáta (žiadne `down -v`);
+# jediná výnimka je doplnok --resync, ktorý zámerne zmaže databázu uzla B (dáta sa vrátia od ostatných uzlov).
 # Exit kód: 0 = všetko PASS, 1 = aspoň jeden FAIL.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-MODE=compose; PAUSE=0; RECOVERY=0
+MODE=compose; PAUSE=0; RECOVERY=0; RESYNC=0
 for arg in "$@"; do
   case "$arg" in
     --vm) MODE=vm ;;
     --pause) PAUSE=1 ;;
-    --recovery) RECOVERY=1 ;;
-    -h|--help) sed -n 2,10p "$0"; exit 0 ;;
-    *) echo "Neznámy prepínač: $arg (použi --vm, --pause, --recovery)" >&2; exit 2 ;;
+    --recovery) RECOVERY=1; RESYNC=1 ;;
+    --resync) RESYNC=1 ;;
+    -h|--help) sed -n 2,13p "$0"; exit 0 ;;
+    *) echo "Neznámy prepínač: $arg (použi --vm, --pause, --recovery, --resync)" >&2; exit 2 ;;
   esac
 done
 command -v jq >/dev/null || { echo "Chýba jq (brew install jq)" >&2; exit 2; }
@@ -379,6 +383,48 @@ if [[ $RECOVERY == 1 ]]; then
   done
   check "B je po obnove znova zdravý" wait_for 120 healthy b
   check "A, B aj C majú stále rovnaký hash" wait_for 60 all_equal
+  end_step
+fi
+
+# ================================================================ DOPLNOK (--resync)
+# Mimo 10 povinných krokov: uzol B príde o celú databázu (aj volume) a musí sa doplniť sám.
+# Push cez outbox to nezvládne (A a C už všetko doručili), preto zabezpečí anti-entropy: worker B porovná
+# manifesty s peermi a stiahne chýbajúce záznamy cez /internal/records.
+wipe_b_db() { # zmaže databázu uzla B vrátane volume a znova ju vytvorí prázdnu
+  if [[ $MODE == vm ]]; then
+    limactl shell dsd-a -- sudo docker service scale --detach=false dsd_node-b-db=0 </dev/null >/dev/null 2>&1 || return 1
+    limactl shell dsd-b -- sudo docker volume rm dsd_db_b </dev/null >/dev/null 2>&1 || return 1
+    limactl shell dsd-a -- sudo docker service scale --detach=false dsd_node-b-db=1 </dev/null >/dev/null 2>&1 || return 1
+  else
+    local project
+    project=$(docker compose config --format json | jq -r .name) || return 1
+    docker compose rm -sf node-b-db >/dev/null 2>&1 || return 1
+    docker volume rm "${project}_db_b" >/dev/null 2>&1 || return 1
+    docker compose up -d --no-deps node-b-db >/dev/null 2>&1 || return 1  # --no-deps: api a worker sa nevytvoria znova samy
+  fi
+}
+b_db_up()    { [[ $(psql_on b "SELECT 1" 2>/dev/null) == 1 ]]; }
+b_db_empty() { [[ -z $(psql_on b "SELECT to_regclass('public.tickets')" 2>/dev/null) ]]; }  # tabuľka ešte neexistuje (schému vytvoria api a worker)
+same_count() { [[ $(curl -s -m 10 "$(url a)/api/manifest" | jq .count_total) == "$(curl -s -m 10 "$(url b)/api/manifest" | jq .count_total)" ]]; }
+if [[ $RESYNC == 1 ]]; then
+  STEP_FAILS=0
+  echo; echo "${BOLD}━━ Doplnok – uzol B s úplne novou databázou (anti-entropy, mimo 10 povinných krokov)${RESET}"
+  note "zmažeme databázu a volume uzla B, reštartujeme jeho api a worker (vytvoria schému) a čakáme, kým sa B doplní z A a C"
+  total_before=$(curl -s -m 10 "$(url a)/api/manifest" | jq .count_total)
+  say "záznamov v manifeste A pred zmazaním: $total_before"
+  check "databáza uzla B zmazaná (vrátane volume) a znova vytvorená" wipe_b_db
+  check "databáza uzla B beží" wait_for 60 b_db_up
+  check "databáza uzla B je prázdna (tabuľka tickets neexistuje)" b_db_empty
+  check "api a worker uzla B reštartované (vytvoria schému)" restart_b api worker
+  check "B je znova zdravý" wait_for 120 healthy b
+  t0=$SECONDS
+  check "manifest_hash A = B = C (B sa doplnil sám)" wait_for 90 all_equal
+  note "zhoda po ~$((SECONDS - t0)) s od zdravého B"
+  check "B má rovnaký počet záznamov ako A ($(curl -s -m 10 "$(url b)/api/manifest" | jq .count_total) z $total_before)" same_count
+  check "uzol B: prepočítané checksumy zodpovedajú uloženým (checksum_errors je prázdne)" no_checksum_errors b
+  if [[ $MODE == compose ]]; then
+    note "log workera B: $(docker compose logs node-b-worker 2>/dev/null | grep '"anti_entropy"' | grep -v '"pulled": 0' | tail -2 | cut -d'|' -f2- | tr -s ' ' | paste -sd' ' -)"
+  fi
   end_step
 fi
 

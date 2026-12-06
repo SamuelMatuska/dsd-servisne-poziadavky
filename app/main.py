@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app import config, replication, tickets, web
+from app import antientropy, config, replication, tickets, web
 from app.db import init_schema, pool
 from app.integrity import build_manifest
 from app.schemas import TicketCreate, TicketUpdate
@@ -104,13 +104,31 @@ class ReplicateBody(BaseModel):
     ops: list[dict] = Field(max_length=500)  # horný limit: príjemca nespracúva neobmedzené dávky
 
 
+def _require_node_token(x_node_token: str | None) -> None:
+    """Interné endpointy smú volať len uzly klastra (zdieľaný token)."""
+    if not secrets.compare_digest((x_node_token or "").encode(), config.NODE_TOKEN.encode()):
+        raise HTTPException(401, "Neplatný token uzla")
+
+
 @app.post("/internal/replicate")
 def replicate(body: ReplicateBody, x_node_token: Annotated[str | None, Header()] = None):
     """Príjem operácií od iného uzla. Chránené zdieľaným tokenom (len uzly klastra smú zapisovať)."""
-    if not secrets.compare_digest((x_node_token or "").encode(), config.NODE_TOKEN.encode()):
-        raise HTTPException(401, "Neplatný token uzla")
+    _require_node_token(x_node_token)
     with pool.connection() as conn:
         return {"acked": replication.apply_ops(conn, body.ops)}
+
+
+class RecordsBody(BaseModel):
+    ids: list[UUID] = Field(max_length=500)  # horný limit ako pri replikácii
+
+
+@app.post("/internal/records")
+def internal_records(body: RecordsBody, x_node_token: Annotated[str | None, Header()] = None):
+    """Anti-entropy: vydá plné záznamy (aj zmazané, s checksumom) pre uzol, ktorému chýbajú alebo sú staršie.
+    Čítanie, ale tiež len pre uzly klastra. Neznáme ID sa preskočia."""
+    _require_node_token(x_node_token)
+    with pool.connection() as conn:
+        return {"records": tickets.get_records(conn, [str(i) for i in body.ids])}
 
 
 @app.post("/api/sync")
@@ -121,11 +139,14 @@ def sync_now():
     if outcome["already_running"]:
         return JSONResponse({"detail": "Synchronizácia už beží", **outcome}, status_code=409)
     results = outcome["results"]
+    # Po pushi aj pull (anti-entropy), ale len od peerov, ktorí práve odpovedali; nedostupný by len zdržiaval.
+    anti = [antientropy.reconcile(r["peer"], config.PEERS[r["peer"]]) for r in results if r["ok"]]
+    extra = {"pulled": sum(a["pulled"] for a in anti), "anti_entropy": anti}
     failed = [r["peer"] for r in results if not r["ok"]]
     if failed:
         return JSONResponse({"detail": f"Uzly nedostupné: {', '.join(failed)} (čakajúce operácie ostávajú vo fronte)",
-                             "results": results}, status_code=503)
-    return {"results": results}
+                             "results": results, **extra}, status_code=503)
+    return {"results": results, **extra}
 
 
 @app.get("/api/status")

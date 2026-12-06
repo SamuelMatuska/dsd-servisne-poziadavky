@@ -75,6 +75,12 @@ def list_tickets(conn, include_deleted: bool = False) -> list[dict]:
     return [ticket_to_dict(r) for r in rows]
 
 
+def get_records(conn, ids: list[str]) -> list[dict]:
+    """Plné záznamy podľa ID vrátane zmazaných (tombstone); neznáme ID sa preskočia."""
+    rows = conn.execute(f"SELECT {COLUMNS} FROM tickets WHERE id = ANY(%s::uuid[]) ORDER BY id", (ids,)).fetchall()
+    return [ticket_to_dict(r) for r in rows]
+
+
 def get_ticket(conn, ticket_id: str) -> dict:
     row = conn.execute(f"SELECT {COLUMNS} FROM tickets WHERE id = %s", (ticket_id,)).fetchone()
     if row is None or row["deleted"]:

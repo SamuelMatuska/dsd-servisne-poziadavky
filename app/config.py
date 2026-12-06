@@ -27,6 +27,8 @@ PEERS: dict[str, str] = _parse_peers(os.environ.get("PEERS", ""))
 DATABASE_URL: str = os.environ.get("DATABASE_URL", "postgresql://tickets:tickets@localhost:5432/tickets")
 NODE_TOKEN: str = os.environ.get("NODE_TOKEN", "dev-token")
 SYNC_INTERVAL: float = float(os.environ.get("SYNC_INTERVAL", "2"))
+# Anti-entropy: ako často (s) worker porovná manifest s peermi a stiahne chýbajúce alebo staršie záznamy.
+ANTI_ENTROPY_INTERVAL: float = float(os.environ.get("ANTI_ENTROPY_INTERVAL", "15"))
 # Porty, na ktorých je UI uzlov a logy dostupné z prehliadača (len na odkazy v päte stránky a v navigácii):
 # uzly A, B, C = UI_PORT_BASE + 1, 2, 3. Compose: 8000 a 9999; Swarm stack: 18000 a 19999.
 UI_PORT_BASE: int = int(os.environ.get("UI_PORT_BASE", "8000"))
