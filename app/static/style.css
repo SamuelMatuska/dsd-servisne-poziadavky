@@ -25,6 +25,7 @@
 html { -webkit-text-size-adjust: 100%; }
 body { margin: 0; font: 16px/1.5 var(--font); color: var(--ink); background: var(--page); }
 .wrap { max-width: 62rem; margin: 0 auto; padding: 0 1rem; }
+body:has(table.status) .wrap { max-width: 80rem; }  /* stavový panel má 9 stĺpcov, v 62rem by sa posúval */
 h1 { font-size: 1.5rem; line-height: 1.25; margin: 1.5rem 0 1rem; text-wrap: balance; overflow-wrap: anywhere; }
 h2 { font-size: 1.15rem; margin: 2rem 0 .25rem; }
 a { color: #1d4ed8; text-underline-offset: .15em; }
