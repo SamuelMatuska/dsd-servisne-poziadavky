@@ -1,15 +1,22 @@
 """Bezpečnosť a monitoring: HMAC podpis medziuzlových požiadaviek, CSRF, bezpečnostné hlavičky, /metrics.
 Čisté testy podpisu bežia lokálne, ostatné proti spustenému clusteru (`docker compose up -d`)."""
+import asyncio
 import hashlib
 import hmac
 import json
+import logging
+import os
+import re
+import subprocess
+import sys
 import time
 
 import pytest
+from fastapi import HTTPException
 
 from app import nodeauth
 from tests.conftest import NODE_TOKEN, NODE_URLS, post_signed, sign_headers
-from tests.test_replication import make_op, make_payload, manifest_item, replicate
+from tests.test_replication import ROOT, make_op, make_payload, manifest_item, replicate
 
 ENDPOINTS = [("/internal/replicate", {"ops": []}), ("/internal/records", {"ids": []})]
 
@@ -35,6 +42,58 @@ def test_sign_differs_for_different_body(monkeypatch):
             != nodeauth.compute_signature("tajomstvo", "B", ts, b"b"))
 
 
+class _FakeRequest:
+    """Minimum z `fastapi.Request`, ktoré `require_node` číta."""
+    def __init__(self, headers: dict, body: bytes = b"{}"):
+        self.headers, self._body = headers, body
+
+    async def body(self):
+        return self._body
+
+
+def _check(monkeypatch, *, ts_offset=0, sender="A", token="tajomstvo", skew=None):
+    """Spustí require_node pre uzol B (peeri A, C); vráti X-Node-Id alebo HTTPException."""
+    monkeypatch.setattr(nodeauth.config, "NODE_ID", "B")
+    monkeypatch.setattr(nodeauth.config, "PEERS", {"A": "http://a", "B": "http://b", "C": "http://c"})
+    monkeypatch.setattr(nodeauth.config, "NODE_TOKEN", "tajomstvo")
+    if skew is not None:
+        monkeypatch.setattr(nodeauth.config, "MAX_CLOCK_SKEW", skew)
+    ts = int(time.time()) + ts_offset
+    sig = nodeauth.compute_signature(token, sender, ts, b"{}")
+    req = _FakeRequest({"x-node-id": sender, "x-timestamp": str(ts), "x-signature": sig})
+    return asyncio.run(nodeauth.require_node(req))
+
+
+def test_clock_skew_default_is_300():
+    env = {k: v for k, v in os.environ.items() if k != "MAX_CLOCK_SKEW"}
+    env["NODE_ID"] = "A"
+    r = subprocess.run([sys.executable, "-c", "import app.config as c; print(c.MAX_CLOCK_SKEW)"], cwd=ROOT, env=env,
+                       capture_output=True, text=True)
+    assert r.stdout.strip() == "300.0"
+
+
+def test_require_node_respects_configured_window(monkeypatch):
+    assert _check(monkeypatch, ts_offset=-200) == "A"  # v predvolenom okne ±300 s
+    with pytest.raises(HTTPException):
+        _check(monkeypatch, ts_offset=-200, skew=100)  # užšie okno z konfigurácie ho odmietne
+    assert _check(monkeypatch, ts_offset=-1000, skew=2000) == "A"
+
+
+def test_rejections_are_logged_with_reason(monkeypatch, caplog):
+    caplog.set_level(logging.WARNING, logger="nodeauth")
+    with pytest.raises(HTTPException):
+        _check(monkeypatch, ts_offset=-400)
+    with pytest.raises(HTTPException):
+        _check(monkeypatch, token="iny-kluc")
+    with pytest.raises(HTTPException):
+        _check(monkeypatch, sender="X")
+    msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("čas mimo okna" in m and re.search(r"-40[0-2] s", m) and "uzla A" in m for m in msgs)
+    assert any("zlý podpis" in m and "uzla A" in m for m in msgs)
+    assert any("neznámy uzol" in m and "'X'" in m for m in msgs)
+    assert not any("tajomstvo" in m or "iny-kluc" in m for m in msgs)  # token ani podpis sa nelogujú
+
+
 # ---------------------------------------------------------------- podpis (integračné testy)
 
 @pytest.mark.parametrize("path,payload", ENDPOINTS)
@@ -54,9 +113,16 @@ def test_missing_signature_headers_401(node_b, path, payload):
 
 
 @pytest.mark.parametrize("path,payload", ENDPOINTS)
-@pytest.mark.parametrize("offset", [-120, 120])
+@pytest.mark.parametrize("offset", [-400, 400])  # okno je predvolene ±300 s (MAX_CLOCK_SKEW)
 def test_timestamp_outside_window_401(node_b, path, payload, offset):
     assert post_signed(node_b, path, payload, ts=int(time.time()) + offset).status_code == 401
+
+
+@pytest.mark.parametrize("path,payload", ENDPOINTS)
+@pytest.mark.parametrize("offset", [-200, 200])
+def test_timestamp_inside_window_accepted(node_b, path, payload, offset):
+    """Staré okno ±60 s by tieto požiadavky odmietlo; nové ±300 s toleruje driftujúce hodiny VM."""
+    assert post_signed(node_b, path, payload, ts=int(time.time()) + offset).status_code == 200
 
 
 def test_timestamp_not_a_number_401(node_b):

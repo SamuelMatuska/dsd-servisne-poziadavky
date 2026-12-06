@@ -29,6 +29,9 @@ NODE_TOKEN: str = os.environ.get("NODE_TOKEN", "dev-token")
 SYNC_INTERVAL: float = float(os.environ.get("SYNC_INTERVAL", "2"))
 # Anti-entropy: ako často (s) worker porovná manifest s peermi a stiahne chýbajúce alebo staršie záznamy.
 ANTI_ENTROPY_INTERVAL: float = float(os.environ.get("ANTI_ENTROPY_INTERVAL", "15"))
+# Povolený rozdiel hodín (s) medzi odosielateľom a príjemcom medziuzlovej požiadavky. Zopakovanie zachytenej
+# požiadavky v tomto okne je neškodné (operácie sú idempotentné), široké okno však toleruje driftujúce hodiny VM.
+MAX_CLOCK_SKEW: float = float(os.environ.get("MAX_CLOCK_SKEW", "300"))
 # Porty, na ktorých je UI uzlov a logy dostupné z prehliadača (len na odkazy v päte stránky a v navigácii):
 # uzly A, B, C = UI_PORT_BASE + 1, 2, 3. Compose: 8000 a 9999; Swarm stack: 18000 a 19999.
 UI_PORT_BASE: int = int(os.environ.get("UI_PORT_BASE", "8000"))

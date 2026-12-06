@@ -16,8 +16,10 @@ from app.integrity import build_manifest, compute_checksum
 log = logging.getLogger("antientropy")
 
 PULL_BATCH = 100       # max. počet ID v jednej požiadavke na /internal/records (limit endpointu je 500)
-MANIFEST_TIMEOUT = 10  # s – manifest môže byť veľký
-PULL_TIMEOUT = 10      # s
+# Čítanie smie trvať 10 s (manifest môže byť veľký), ale spojenie sa musí nadviazať do 2 s: na nedostupného peera
+# (napr. iptables DROP) by inak worker čakal celých 10 s a stál.
+MANIFEST_TIMEOUT = httpx.Timeout(10, connect=2)
+PULL_TIMEOUT = httpx.Timeout(10, connect=2)
 
 
 def wanted_ids(local_items: list[dict], remote_items: list[dict]) -> list[str]:
@@ -64,6 +66,10 @@ def reconcile(peer: str, url: str) -> dict:
         remote = r.json()
         with pool.connection() as conn:
             local = build_manifest(tickets.list_tickets(conn, include_deleted=True))
+            # list_tickets otvorilo implicitnú transakciu, takže `conn.transaction()` by bol len savepoint a všetko by
+            # sa commitlo až na konci (zámky by sa držali počas ďalších HTTP dávok a chyba neskoršej dávky by
+            # zahodila aj predošlé). Commit ju ukončí: každý záznam je potom vlastná commitnutá transakcia.
+            conn.commit()
             if remote["manifest_hash"] == local["manifest_hash"]:
                 return {"peer": peer, "pulled": 0, "error": None}
             wanted = wanted_ids(local["items"], remote["items"])

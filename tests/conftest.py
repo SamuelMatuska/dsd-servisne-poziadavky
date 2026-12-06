@@ -58,6 +58,17 @@ def post_signed(client: httpx.Client, path: str, payload: dict, sender: str | No
     return client.post(path, content=raw, headers={**hdrs, **(headers or {})})
 
 
+def sync_now(client: httpx.Client, timeout: float = 10) -> httpx.Response:
+    """POST /api/sync, ktorý pri 409 ("synchronizácia už beží", napr. worker práve drží pg_try_advisory_lock)
+    opakuje až `timeout` sekúnd. Ostatné odpovede (200, 503) vráti hneď; po vypršaní vráti poslednú 409."""
+    deadline = time.time() + timeout
+    while True:
+        r = client.post("/api/sync")
+        if r.status_code != 409 or time.time() >= deadline:
+            return r
+        time.sleep(0.3)
+
+
 def _client(node: str):
     with httpx.Client(base_url=NODE_URLS[node], timeout=10) as client:
         yield client

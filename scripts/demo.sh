@@ -393,6 +393,8 @@ fi
 wipe_b_db() { # zmaže databázu uzla B vrátane volume a znova ju vytvorí prázdnu
   if [[ $MODE == vm ]]; then
     limactl shell dsd-a -- sudo docker service scale --detach=false dsd_node-b-db=0 </dev/null >/dev/null 2>&1 || return 1
+    # Swarm si necháva zastavené kontajnery starších úloh (história úloh) a tie volume stále „používajú“.
+    limactl shell dsd-b -- sudo sh -c 'docker ps -aq --filter label=com.docker.swarm.service.name=dsd_node-b-db | xargs -r docker rm -f' </dev/null >/dev/null 2>&1 || return 1
     limactl shell dsd-b -- sudo docker volume rm dsd_db_b </dev/null >/dev/null 2>&1 || return 1
     limactl shell dsd-a -- sudo docker service scale --detach=false dsd_node-b-db=1 </dev/null >/dev/null 2>&1 || return 1
   else

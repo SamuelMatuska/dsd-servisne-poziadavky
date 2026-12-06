@@ -24,9 +24,14 @@ def log_result(r: dict) -> None:
         log_event("push", peer=r["peer"], sent=r["sent"], acked=r["acked"], error=r["error"])
 
 
-def run_anti_entropy() -> None:
-    """Pull podľa manifestu od každého peera. Chyba (peer offline...) sa len zaloguje, worker nesmie spadnúť."""
+def run_anti_entropy(skip: set[str] | frozenset[str] = frozenset()) -> None:
+    """Pull podľa manifestu od každého peera okrem `skip` (peeri, ktorým posledný push zlyhal: nedostupný peer by
+    len zdržiaval timeoutom). Chyba (peer offline...) sa len zaloguje, worker nesmie spadnúť.
+    Heartbeat sa obnovuje aj medzi peermi, aby healthcheck nevidel stojaci worker, kým sa čaká na pomalého peera."""
     for peer, url in config.PEERS.items():
+        if peer in skip:
+            continue
+        HEARTBEAT.touch()
         try:
             r = antientropy.reconcile(peer, url)
         except Exception as exc:  # reconcile chyby zachytáva samo; toto je poistka
@@ -47,12 +52,13 @@ def main() -> None:
     log_event("start", peers=list(config.PEERS))
     delay = dict.fromkeys(config.PEERS, config.SYNC_INTERVAL)
     due = dict.fromkeys(config.PEERS, 0.0)  # kedy má byť peer znova na rade
+    failed: set[str] = set()  # peeri, ktorým posledný push zlyhal (anti-entropy ich preskočí)
     next_anti_entropy = 0.0  # prvý pull hneď pri štarte (uzol s prázdnou DB sa doplní), potom každých ANTI_ENTROPY_INTERVAL s
     while True:
         HEARTBEAT.touch()
         now = time.monotonic()
         if now >= next_anti_entropy:
-            run_anti_entropy()
+            run_anti_entropy(skip=failed)
             next_anti_entropy = time.monotonic() + config.ANTI_ENTROPY_INTERVAL
             now = time.monotonic()
         ready = [p for p in config.PEERS if due[p] <= now]
@@ -61,6 +67,10 @@ def main() -> None:
             for r in outcome["results"]:  # ak sync už beží (napr. z /api/sync), nič sa nevracia a skúsime znova o chvíľu
                 log_result(r)
                 delay[r["peer"]] = next_delay(delay[r["peer"]], r["ok"])
+                if r["ok"]:
+                    failed.discard(r["peer"])
+                else:
+                    failed.add(r["peer"])
                 due[r["peer"]] = time.monotonic() + delay[r["peer"]]
         except Exception as exc:  # napr. databáza je nedostupná – worker nesmie spadnúť
             log_event("error", error=str(exc))

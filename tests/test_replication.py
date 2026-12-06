@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from app.integrity import compute_checksum
-from tests.conftest import NODE_TOKEN, post_signed
+from tests.conftest import NODE_TOKEN, post_signed, sync_now
 
 ROOT = Path(__file__).resolve().parent.parent
 NEW = {"title": "Replikovaná požiadavka", "priority": "stredna"}
@@ -127,10 +127,10 @@ def test_bad_token_401(node_b, token):
 
 def test_sync_with_empty_outbox_still_fails_when_peer_down(node_a, node_b, node_c):
     wait_until(lambda: len({manifest_hash(n) for n in (node_a, node_b, node_c)}) == 1)
-    assert node_c.post("/api/sync").status_code == 200  # všetko doručené, peeri žijú
+    assert sync_now(node_c).status_code == 200  # všetko doručené, peeri žijú
     partition("cut", "b")
     try:
-        r = node_c.post("/api/sync")  # C nemá čo poslať, ale B je nedostupný -> nesmie hlásiť úspech
+        r = sync_now(node_c)  # C nemá čo poslať, ale B je nedostupný -> nesmie hlásiť úspech
         assert r.status_code == 503
         result_b = next(x for x in r.json()["results"] if x["peer"] == "B")
         assert result_b["ok"] is False and result_b["pending"] == 0 and "nič nečaká" in result_b["error"]
@@ -142,7 +142,7 @@ def test_sync_with_empty_outbox_still_fails_when_peer_down(node_a, node_b, node_
 
 
 def test_sync_ok_and_status_when_all_up(node_a):
-    r = node_a.post("/api/sync")
+    r = sync_now(node_a)
     assert r.status_code == 200
     assert {x["peer"] for x in r.json()["results"]} == {"B", "C"}
     status = node_a.get("/api/status").json()
@@ -157,7 +157,7 @@ def test_sync_fails_safely_when_peer_down(node_a, node_b, node_c):
     try:
         ta = node_a.post("/api/tickets", json=NEW).json()
         tb = node_b.post("/api/tickets", json=NEW).json()  # B funguje lokálne aj počas výpadku
-        r = node_a.post("/api/sync")
+        r = sync_now(node_a)
         assert r.status_code == 503
         result_b = next(x for x in r.json()["results"] if x["peer"] == "B")
         assert result_b["ok"] is False and result_b["pending"] > 0
@@ -169,7 +169,7 @@ def test_sync_fails_safely_when_peer_down(node_a, node_b, node_c):
     wait_until(lambda: len({manifest_hash(n) for n in (node_a, node_b, node_c)}) == 1, timeout=25)
     assert manifest_item(node_a, tb["id"]) is not None
     hash_before = manifest_hash(node_a)
-    assert node_a.post("/api/sync").status_code == 200
+    assert sync_now(node_a).status_code == 200
     assert manifest_hash(node_a) == hash_before
 
 
@@ -197,7 +197,7 @@ def test_sync_when_already_running_returns_quickly_and_keeps_pool(node_a):
         assert node_a.get("/health").status_code == 200
     finally:
         holder.wait(timeout=20)  # zámok sa uvoľní skončením session
-    assert node_a.post("/api/sync").status_code == 200
+    assert sync_now(node_a).status_code == 200
 
 
 class _FakeConn:

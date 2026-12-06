@@ -7,7 +7,7 @@ import sys
 import pytest
 
 from app import antientropy, worker
-from tests.conftest import post_signed
+from tests.conftest import post_signed, sync_now
 from tests.test_replication import (NEW, ROOT, converged, make_payload, manifest_hash, manifest_item, wait_until)
 
 
@@ -46,9 +46,101 @@ def test_record_validity_requires_matching_checksum():
     assert antientropy.is_valid_record({"id": "bez-checksumu"}) is False
 
 
+# ---------------------------------------------------------------- reconcile: každý záznam je vlastná commitnutá transakcia
+
+class _FakeConn:
+    """Model spojenia z poolu: zápisy sú viditeľné (`committed`) až po commit(); výnimka pri výstupe z pool.connection()
+    zahodí všetko necommitnuté (ako rollback). `transaction()` je savepoint, ak už beží implicitná transakcia
+    (po SELECT-e), a samostatná commitnutá transakcia, ak nie."""
+    def __init__(self):
+        self.committed, self.pending, self.in_tx = [], [], False
+
+    def commit(self):
+        self.committed += self.pending
+        self.pending, self.in_tx = [], False
+
+    def transaction(self):
+        conn = self
+
+        class Tx:
+            def __enter__(self):
+                self.outer = conn.in_tx
+                self.mark = len(conn.pending)
+                conn.in_tx = True
+
+            def __exit__(self, exc_type, *_):
+                if exc_type:
+                    del conn.pending[self.mark:]  # rollback savepointu / transakcie
+                if not self.outer:
+                    conn.commit() if not exc_type else conn.pending.clear()
+                    conn.in_tx = False
+                return False
+        return Tx()
+
+
+class _FakePool:
+    def __init__(self, conn):
+        self.conn = conn
+
+    def connection(self):
+        conn = self.conn
+
+        class Ctx:
+            def __enter__(self):
+                return conn
+
+            def __exit__(self, exc_type, *_):
+                if exc_type:
+                    conn.pending.clear()  # rollback všetkého, čo nebolo commitnuté
+                else:
+                    conn.commit()
+                return False
+        return Ctx()
+
+
+def test_reconcile_keeps_first_batch_when_second_batch_fails(monkeypatch):
+    conn = _FakeConn()
+    remote_items = [{"id": f"id{i}", "origin_node": "A", "version": 1, "deleted": False, "checksum": "x"}
+                    for i in range(4)]
+
+    class Resp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"manifest_hash": "cudzi", "items": remote_items}
+
+    def fake_list_tickets(c, include_deleted=False):
+        c.in_tx = True  # SELECT otvorí implicitnú transakciu (rovnako ako psycopg)
+        return []
+
+    def fake_pull(url, ids):
+        if "id2" in ids:
+            raise ConnectionError("peer spadol počas druhej dávky")
+        return [{"id": i} for i in ids]
+
+    def fake_apply(c, rec):
+        c.pending.append(rec["id"])
+        return True
+
+    monkeypatch.setattr(antientropy, "PULL_BATCH", 2)
+    monkeypatch.setattr(antientropy, "pool", _FakePool(conn))
+    monkeypatch.setattr(antientropy.httpx, "get", lambda *a, **kw: Resp())
+    monkeypatch.setattr(antientropy.tickets, "list_tickets", fake_list_tickets)
+    monkeypatch.setattr(antientropy, "is_valid_record", lambda rec: True)
+    monkeypatch.setattr(antientropy, "_pull", fake_pull)
+    monkeypatch.setattr(antientropy, "_apply_record", fake_apply)
+
+    r = antientropy.reconcile("B", "http://b")
+    assert "ConnectionError" in r["error"]
+    assert r["pulled"] == 2  # počet zodpovedá tomu, čo sa naozaj uložilo
+    assert conn.committed == ["id0", "id1"]  # záznamy z 1. dávky prežili chybu 2. dávky
+
+
 # ---------------------------------------------------------------- worker
 
-def test_run_anti_entropy_survives_failing_peer_and_logs_event(monkeypatch, capsys):
+def test_run_anti_entropy_survives_failing_peer_and_logs_event(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(worker, "HEARTBEAT", tmp_path / "hb")
     monkeypatch.setattr(worker.config, "PEERS", {"B": "http://b", "C": "http://c"})
 
     def fake_reconcile(peer, url):
@@ -62,6 +154,22 @@ def test_run_anti_entropy_survives_failing_peer_and_logs_event(monkeypatch, caps
     by_peer = {e["peer"]: e for e in events if e["event"] == "anti_entropy"}
     assert "peer je vypnutý" in by_peer["B"]["error"]
     assert by_peer["C"]["pulled"] == 2 and by_peer["C"]["error"] is None
+
+
+def test_run_anti_entropy_skips_failed_peers_and_touches_heartbeat_between_peers(monkeypatch, tmp_path):
+    touches, called = [], []
+
+    class Heartbeat:
+        def touch(self):
+            touches.append(list(called))  # kolko peerov už bolo spracovaných pri každom touch()
+
+    monkeypatch.setattr(worker, "HEARTBEAT", Heartbeat())
+    monkeypatch.setattr(worker.config, "PEERS", {"A": "http://a", "B": "http://b", "C": "http://c"})
+    monkeypatch.setattr(worker.antientropy, "reconcile",
+                        lambda peer, url: called.append(peer) or {"peer": peer, "pulled": 0, "error": None})
+    worker.run_anti_entropy(skip={"B"})  # posledný push na B zlyhal: nečakáme na jeho timeout
+    assert called == ["A", "C"]
+    assert touches == [[], ["A"]]  # heartbeat pred každým spracovaným peerom, nielen na začiatku slučky
 
 
 def test_anti_entropy_interval_default_is_15():
@@ -108,7 +216,7 @@ def test_node_missing_record_gets_it_after_reconcile(node_a, node_b, node_c):
     wait_until(lambda: manifest_item(node_b, t["id"]) is not None and manifest_item(node_c, t["id"]) is not None)
     psql("b", f"DELETE FROM tickets WHERE id = '{t['id']}'")  # B o záznam "prišiel"; outbox A ho už nepošle
     assert manifest_item(node_b, t["id"]) is None
-    r = node_b.post("/api/sync")
+    r = sync_now(node_b)
     assert r.status_code == 200 and isinstance(r.json()["pulled"], int)  # worker mohol byť rýchlejší, počet nerozhoduje
     wait_until(lambda: manifest_item(node_b, t["id"]) is not None, timeout=20)
     assert manifest_item(node_b, t["id"])["checksum"] == t["checksum"]
@@ -124,7 +232,7 @@ def test_node_with_lower_version_and_tombstone_catches_up(node_a, node_b, node_c
     # C vrátime na verziu 1 (priamo v DB): má nižšiu verziu než peeri, tombstone v3 musí dotiahnuť pull
     psql("c", f"UPDATE tickets SET version = 1, deleted = false WHERE id = '{t['id']}'")
     assert manifest_item(node_c, t["id"])["version"] == 1
-    assert node_c.post("/api/sync").status_code == 200
+    assert sync_now(node_c).status_code == 200
     wait_until(lambda: (manifest_item(node_c, t["id"]) or {}).get("version") == 3, timeout=20)
     item = manifest_item(node_c, t["id"])
     assert item["deleted"] is True and item["checksum"] == manifest_item(node_a, t["id"])["checksum"]
@@ -137,7 +245,7 @@ def test_reconcile_does_not_write_outbox_or_inbox(node_a, node_b):
     psql("b", f"DELETE FROM tickets WHERE id = '{t['id']}'")
     outbox_before = psql("b", "SELECT count(*) FROM outbox")
     inbox_before = psql("b", "SELECT count(*) FROM inbox")
-    node_b.post("/api/sync")
+    sync_now(node_b)
     wait_until(lambda: manifest_item(node_b, t["id"]) is not None, timeout=20)
     assert psql("b", "SELECT count(*) FROM outbox") == outbox_before
     assert psql("b", "SELECT count(*) FROM inbox") == inbox_before
@@ -145,7 +253,7 @@ def test_reconcile_does_not_write_outbox_or_inbox(node_a, node_b):
 
 
 def test_sync_response_contains_pulled(node_a):
-    r = node_a.post("/api/sync")
+    r = sync_now(node_a)
     assert r.status_code == 200
     body = r.json()
     assert isinstance(body["pulled"], int)
