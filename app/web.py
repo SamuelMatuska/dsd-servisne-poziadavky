@@ -7,10 +7,11 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
-from fastapi import APIRouter, Form, Request
+from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
@@ -19,7 +20,27 @@ from app import config, replication, tickets
 from app.db import pool
 from app.schemas import TicketCreate, TicketUpdate
 
-router = APIRouter()
+
+
+class CrossOriginError(Exception):
+    """POST z formulára cudzej stránky (CSRF); main.py ho zmení na stránku s chybou 403."""
+
+
+def check_same_origin(request: Request) -> None:
+    """Zmeny cez UI povolíme len z vlastnej stránky: ak je hlavička Origin (inak Referer), jej host:port musí
+    byť rovnaký ako Host. Bez oboch hlavičiek (curl, testy) požiadavku povolíme. GET/HEAD sa nekontrolujú."""
+    if request.method in ("GET", "HEAD", "OPTIONS"):
+        return
+    source = request.headers.get("origin")
+    if source is None:
+        source = request.headers.get("referer")
+    if source is None:
+        return
+    if urlsplit(source).netloc.lower() != request.headers.get("host", "").lower():
+        raise CrossOriginError
+
+
+router = APIRouter(dependencies=[Depends(check_same_origin)])
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
 
 PEER_STATUS_TIMEOUT = 1  # s – uzol, ktorý neodpovie do 1 s, v paneli považujeme za offline
@@ -55,8 +76,9 @@ def _page(request: Request, name: str, status_code: int = 200, **context):
     return templates.TemplateResponse(request, name, context, status_code=status_code)
 
 
-def _error_page(request: Request, status_code: int, text: str):
+def error_page(request: Request, status_code: int, text: str):
     return _page(request, "error.html", status_code, text=text)
+
 
 
 def _ticket_form(title: str, description: str, priority: str, assignee: str, status: str = "nova") -> dict:
@@ -100,7 +122,7 @@ def detail(request: Request, ticket_id: UUID):
         try:
             ticket = tickets.get_ticket(conn, str(ticket_id))
         except tickets.NotFound:
-            return _error_page(request, 404, "Požiadavka neexistuje alebo bola zmazaná.")
+            return error_page(request, 404, "Požiadavka neexistuje alebo bola zmazaná.")
     return _page(request, "detail.html", ticket=ticket, own=ticket["origin_node"] == config.NODE_ID, error=None)
 
 
@@ -117,9 +139,9 @@ def update(request: Request, ticket_id: UUID, title: Annotated[str, Form()] = ""
             ticket = {**tickets.get_ticket(conn, str(ticket_id)), **form}  # formulár ostane vyplnený
             return _page(request, "detail.html", 422, ticket=ticket, own=True, error=_validation_text(exc))
         except tickets.NotFound:
-            return _error_page(request, 404, "Požiadavka neexistuje alebo bola zmazaná.")
+            return error_page(request, 404, "Požiadavka neexistuje alebo bola zmazaná.")
         except tickets.NotOwner:
-            return _error_page(request, 403, "Požiadavku môže meniť len uzol, ktorý ju vytvoril.")
+            return error_page(request, 403, "Požiadavku môže meniť len uzol, ktorý ju vytvoril.")
     return RedirectResponse(f"/tickets/{ticket_id}", status_code=303)
 
 
@@ -129,9 +151,9 @@ def delete(request: Request, ticket_id: UUID):
         try:
             tickets.delete_ticket(conn, str(ticket_id))
         except tickets.NotFound:
-            return _error_page(request, 404, "Požiadavka neexistuje alebo už bola zmazaná.")
+            return error_page(request, 404, "Požiadavka neexistuje alebo už bola zmazaná.")
         except tickets.NotOwner:
-            return _error_page(request, 403, "Požiadavku môže zmazať len uzol, ktorý ju vytvoril.")
+            return error_page(request, 403, "Požiadavku môže zmazať len uzol, ktorý ju vytvoril.")
     return RedirectResponse("/", status_code=303)
 
 

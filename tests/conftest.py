@@ -1,5 +1,9 @@
 """Fixtúry pre integračné testy – bežia proti už spustenému clusteru (`docker compose up -d`)."""
+import hashlib
+import hmac
+import json
 import os
+import time
 from pathlib import Path
 
 import httpx
@@ -28,6 +32,30 @@ NODE_URLS = {
     "B": os.environ.get("NODE_B_URL", "http://localhost:8002"),
     "C": os.environ.get("NODE_C_URL", "http://localhost:8003"),
 }
+
+
+def target_node(client: httpx.Client) -> str:
+    """Ktorý uzol klastra je cieľom klienta (podľa base_url)."""
+    return next(n for n, url in NODE_URLS.items() if str(client.base_url).rstrip("/") == url.rstrip("/"))
+
+
+def sign_headers(body: bytes, node_id: str, ts: int | None = None, token: str | None = None) -> dict:
+    """Podpis medziuzlovej požiadavky podľa protokolu (nezávislá implementácia od app/nodeauth.py,
+    aby testy zachytili aj odchýlku od dohodnutého formátu)."""
+    ts = int(time.time()) if ts is None else ts
+    msg = f"{node_id}\n{ts}\n".encode() + body
+    sig = hmac.new((NODE_TOKEN if token is None else token).encode(), msg, hashlib.sha256).hexdigest()
+    return {"X-Node-Id": node_id, "X-Timestamp": str(ts), "X-Signature": sig, "Content-Type": "application/json"}
+
+
+def post_signed(client: httpx.Client, path: str, payload: dict, sender: str | None = None, ts: int | None = None,
+                token: str | None = None, body: bytes | None = None, headers: dict | None = None) -> httpx.Response:
+    """POST s podpísaným telom. Predvolený odosielateľ je A (pre cieľ A uzol B: uzol nesmie volať sám seba).
+    `body` umožní podpísať iné bajty, než sa pošlú (test zmeneného tela): potom sa pošle `payload`."""
+    sender = sender or ("B" if target_node(client) == "A" else "A")
+    raw = json.dumps(payload).encode()
+    hdrs = sign_headers(body if body is not None else raw, sender, ts, token)
+    return client.post(path, content=raw, headers={**hdrs, **(headers or {})})
 
 
 def _client(node: str):

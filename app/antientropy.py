@@ -9,7 +9,7 @@ import logging
 
 import httpx
 
-from app import config, tickets
+from app import nodeauth, tickets
 from app.db import pool
 from app.integrity import build_manifest, compute_checksum
 
@@ -48,8 +48,8 @@ def _apply_record(conn, rec: dict) -> bool:
 
 
 def _pull(url: str, ids: list[str]) -> list[dict]:
-    r = httpx.post(f"{url}/internal/records", json={"ids": ids}, headers={"X-Node-Token": config.NODE_TOKEN},
-                   timeout=PULL_TIMEOUT)
+    content, headers = nodeauth.signed_request({"ids": ids})  # podpísané sú presne tie bajty, ktoré sa pošlú
+    r = httpx.post(f"{url}/internal/records", content=content, headers=headers, timeout=PULL_TIMEOUT)
     r.raise_for_status()
     return r.json()["records"]
 

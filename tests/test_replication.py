@@ -9,10 +9,9 @@ import httpx
 import pytest
 
 from app.integrity import compute_checksum
-from tests.conftest import NODE_TOKEN, NODE_URLS
+from tests.conftest import NODE_TOKEN, post_signed
 
 ROOT = Path(__file__).resolve().parent.parent
-TOKEN = NODE_TOKEN  # rovnaký ako NODE_TOKEN uzlov (.env, predvolene dev-token)
 NEW = {"title": "Replikovaná požiadavka", "priority": "stredna"}
 
 
@@ -51,8 +50,13 @@ def make_op(payload, op_type="CREATE"):
             "version": payload["version"], "source_node": "A", "payload": payload}
 
 
-def replicate(client, ops, token=TOKEN):
-    return client.post("/internal/replicate", json={"ops": ops}, headers={"X-Node-Token": token})
+def replicate(client, ops, token=None, sender=None):
+    """Podpísaná dávka (HMAC s NODE_TOKEN); odosielateľ je predvolene A (pre cieľ A uzol B)."""
+    return post_signed(client, "/internal/replicate", {"ops": ops}, sender=sender, token=token)
+
+
+def converged(*nodes):
+    return len({manifest_hash(n) for n in nodes}) == 1
 
 
 def partition(action, node):
@@ -98,9 +102,10 @@ def test_out_of_order(node_a, node_b, node_c):
     assert v2["op_id"] in replicate(node_b, [v2]).json()["acked"]
     assert v1["op_id"] in replicate(node_b, [v1]).json()["acked"]
     assert manifest_item(node_b, base["id"])["version"] == 2
-    # Rovnaký záznam doručíme aj na A a C, aby cluster ostal zhodný pre ostatné testy.
-    for node in (node_a, node_c):
-        replicate(node, [v1, v2])
+    # Rovnaký záznam doručíme aj na C. Uzol A (vlastník) ho nedostane cez /internal/replicate (volať sám seba nesmie),
+    # dotiahne si ho anti-entropy; počkáme, aby cluster ostal zhodný pre ostatné testy.
+    replicate(node_c, [v1, v2])
+    wait_until(lambda: converged(node_a, node_b, node_c), timeout=40)
 
 
 def test_bad_checksum_rejected(node_b):
@@ -116,7 +121,8 @@ def test_bad_checksum_rejected(node_b):
 @pytest.mark.parametrize("token", ["zly-token", ""])
 def test_bad_token_401(node_b, token):
     assert replicate(node_b, [], token=token).status_code == 401
-    assert node_b.post("/internal/replicate", json={"ops": []}).status_code == 401
+    assert node_b.post("/internal/replicate", json={"ops": []}).status_code == 401  # bez podpisu
+    assert node_b.post("/internal/replicate", json={"ops": []}, headers={"X-Node-Token": NODE_TOKEN}).status_code == 401
 
 
 def test_sync_with_empty_outbox_still_fails_when_peer_down(node_a, node_b, node_c):
@@ -234,41 +240,28 @@ def test_sync_all_continues_after_unexpected_error(monkeypatch):
 
 
 # ---------------------------------------------------------------- kontrola pôvodu pri príjme (N2)
-# Je to kontrola konzistencie, nie autentifikácia: token je zdieľaný, uzol sa môže vydávať za iný.
+# Autentifikáciu odosielateľa rieši HMAC podpis (X-Node-Id); source_node v operácii sa s ním musí zhodovať.
 
 def test_op_with_source_node_different_from_payload_origin_not_acked(node_b):
     payload = make_payload(1)  # origin_node = A
-    op = {**make_op(payload), "source_node": "C"}  # posiela sa ako od C
-    r = replicate(node_b, [op])
+    op = {**make_op(payload), "source_node": "C"}  # source_node C, ale pôvod záznamu je A
+    r = replicate(node_b, [op], sender="C")
     assert op["op_id"] not in r.json()["acked"]
     assert manifest_item(node_b, payload["id"]) is None
 
 
-def test_op_changing_origin_of_existing_ticket_not_acked(node_b):
+def test_op_changing_origin_of_existing_ticket_not_acked(node_b, node_c):
     first = make_payload(1)  # vlastník A
     op_first = make_op(first)
     assert op_first["op_id"] in replicate(node_b, [op_first]).json()["acked"]
-    for url in (NODE_URLS["A"], NODE_URLS["C"]):  # aby cluster ostal zhodný pre ostatné testy
-        with httpx.Client(base_url=url, timeout=10) as c:
-            replicate(c, [op_first])
+    replicate(node_c, [op_first])  # aby cluster ostal zhodný pre ostatné testy (A si ho dotiahne anti-entropy)
     hijack = {**first, "origin_node": "C", "version": 2, "title": "cudzí vlastník"}
     hijack["checksum"] = compute_checksum(hijack)
     op = {**make_op(hijack, "UPDATE"), "source_node": "C"}  # checksum aj hlavička sedia, ale pôvod sa mení
-    r = replicate(node_b, [op])
+    r = replicate(node_b, [op], sender="C")
     assert op["op_id"] not in r.json()["acked"]
     item = manifest_item(node_b, first["id"])
     assert (item["origin_node"], item["version"]) == ("A", 1)
-
-
-def test_op_with_origin_equal_to_receiving_node_is_accepted(node_a):
-    """Uzol A smie dostať záznam s pôvodom A (napr. opakované doručenie); kontrola sa týka len source_node vs. origin."""
-    payload = make_payload(1)
-    op = make_op(payload)
-    assert op["op_id"] in replicate(node_a, [op]).json()["acked"]
-    # vyrovnanie: rovnaký záznam aj na B a C, aby cluster ostal zhodný
-    for url in (NODE_URLS["B"], NODE_URLS["C"]):
-        with httpx.Client(base_url=url, timeout=10) as c:
-            replicate(c, [op])
 
 
 def test_node_survives_database_restart(node_b):

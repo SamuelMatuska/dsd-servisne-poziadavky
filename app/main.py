@@ -5,14 +5,12 @@ from pathlib import Path
 from typing import Annotated
 from uuid import UUID
 
-import secrets
-
-from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import JSONResponse
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app import antientropy, config, replication, tickets, web
+from app import antientropy, config, metrics, nodeauth, replication, tickets, web
 from app.db import init_schema, pool
 from app.integrity import build_manifest
 from app.schemas import TicketCreate, TicketUpdate
@@ -30,6 +28,22 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title=f"Servisné požiadavky – uzol {config.NODE_ID}", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
 app.include_router(web.router)  # HTML rozhranie (/, /tickets, /status)
+
+SECURITY_HEADERS = {"X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin"}
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    """HTML odpovede nesmie vložiť cudzia stránka do rámu (clickjacking) ani sa nemá uhádnuť iný typ obsahu."""
+    response = await call_next(request)
+    if response.headers.get("content-type", "").startswith("text/html"):
+        response.headers.update(SECURITY_HEADERS)
+    return response
+
+
+@app.exception_handler(web.CrossOriginError)
+async def cross_origin_handler(request: Request, exc: web.CrossOriginError):
+    return web.error_page(request, 403, "Požiadavka z cudzej stránky bola odmietnutá (hlavička Origin sa nezhoduje).")
 
 
 @app.get("/health")
@@ -104,18 +118,15 @@ class ReplicateBody(BaseModel):
     ops: list[dict] = Field(max_length=500)  # horný limit: príjemca nespracúva neobmedzené dávky
 
 
-def _require_node_token(x_node_token: str | None) -> None:
-    """Interné endpointy smú volať len uzly klastra (zdieľaný token)."""
-    if not secrets.compare_digest((x_node_token or "").encode(), config.NODE_TOKEN.encode()):
-        raise HTTPException(401, "Neplatný token uzla")
+NodeId = Annotated[str, Depends(nodeauth.require_node)]  # X-Node-Id overený HMAC podpisom (inak 401)
 
 
 @app.post("/internal/replicate")
-def replicate(body: ReplicateBody, x_node_token: Annotated[str | None, Header()] = None):
-    """Príjem operácií od iného uzla. Chránené zdieľaným tokenom (len uzly klastra smú zapisovať)."""
-    _require_node_token(x_node_token)
+def replicate(body: ReplicateBody, sender: NodeId):
+    """Príjem operácií od iného uzla. Chránené HMAC podpisom (len uzly klastra smú zapisovať);
+    operácia sa potvrdí, len ak jej source_node zodpovedá podpísanému uzlu."""
     with pool.connection() as conn:
-        return {"acked": replication.apply_ops(conn, body.ops)}
+        return {"acked": replication.apply_ops(conn, body.ops, sender)}
 
 
 class RecordsBody(BaseModel):
@@ -123,10 +134,9 @@ class RecordsBody(BaseModel):
 
 
 @app.post("/internal/records")
-def internal_records(body: RecordsBody, x_node_token: Annotated[str | None, Header()] = None):
+def internal_records(body: RecordsBody, sender: NodeId):
     """Anti-entropy: vydá plné záznamy (aj zmazané, s checksumom) pre uzol, ktorému chýbajú alebo sú staršie.
-    Čítanie, ale tiež len pre uzly klastra. Neznáme ID sa preskočia."""
-    _require_node_token(x_node_token)
+    Čítanie, ale tiež len pre uzly klastra (podpis). Neznáme ID sa preskočia."""
     with pool.connection() as conn:
         return {"records": tickets.get_records(conn, [str(i) for i in body.ids])}
 
@@ -147,6 +157,13 @@ def sync_now():
         return JSONResponse({"detail": f"Uzly nedostupné: {', '.join(failed)} (čakajúce operácie ostávajú vo fronte)",
                              "results": results, **extra}, status_code=503)
     return {"results": results, **extra}
+
+
+@app.get("/metrics")
+def get_metrics():
+    """Metriky v textovom formáte Prometheus (len lokálna DB, bez volania peerov)."""
+    with pool.connection() as conn:
+        return Response(metrics.render(conn), media_type=metrics.CONTENT_TYPE)
 
 
 @app.get("/api/status")

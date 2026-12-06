@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 
-from app import config, tickets
+from app import config, nodeauth, tickets
 from app.db import pool
 from app.integrity import build_manifest, compute_checksum
 
@@ -25,7 +25,8 @@ SYNC_LOCK = 42         # pg_advisory_lock: worker a /api/sync nepošlú tú ist�
 def _is_valid(op: dict) -> bool:
     """Operácia je dôveryhodná, len ak checksum zodpovedá obsahu a hlavička súhlasí s payloadom.
     Uzly posielajú len vlastné záznamy priamo (bez sprostredkovania), preto source_node == origin_node.
-    Je to kontrola konzistencie, nie autentifikácia: token je zdieľaný, takže uzol sa môže vydávať za iný."""
+    Je to kontrola konzistencie; odosielateľa overuje podpis požiadavky (app/nodeauth.py), jeho zhodu
+    s source_node kontroluje apply_ops."""
     try:
         p = op["payload"]
         return (compute_checksum(p) == p["checksum"]
@@ -56,11 +57,16 @@ def _apply_one(conn, op: dict) -> None:
     )
 
 
-def apply_ops(conn, ops: list[dict]) -> list[str]:
+def apply_ops(conn, ops: list[dict], sender: str) -> list[str]:
     """Aplikuje prijaté operácie a vráti op_id, ktoré môže odosielateľ považovať za doručené.
+    `sender` je X-Node-Id z overeného podpisu: operácia s iným source_node sa nepotvrdí.
     Každá operácia má vlastnú transakciu, aby chyba jednej nezrušila ostatné."""
     acked = []
     for op in ops:
+        if not isinstance(op, dict) or op.get("source_node") != sender:
+            log.warning("operácia %s odmietnutá: source_node nezodpovedá podpísanému uzlu %s",
+                        op.get("op_id") if isinstance(op, dict) else None, sender)
+            continue  # nepotvrdíme
         if not _is_valid(op):
             log.warning("operácia %s odmietnutá: neplatný checksum alebo hlavička", op.get("op_id"))
             continue  # nepotvrdíme -> odosielateľ ju skúsi znova
@@ -104,8 +110,8 @@ def _mark_failed(conn, peer: str, op_ids: list[str], error: str) -> None:
 
 
 def _post_batch(url: str, ops: list[dict]) -> list[str]:
-    r = httpx.post(f"{url}/internal/replicate", json={"ops": ops}, headers={"X-Node-Token": config.NODE_TOKEN},
-                   timeout=PUSH_TIMEOUT)
+    content, headers = nodeauth.signed_request({"ops": ops})  # podpísané sú presne tie bajty, ktoré sa pošlú
+    r = httpx.post(f"{url}/internal/replicate", content=content, headers=headers, timeout=PUSH_TIMEOUT)
     r.raise_for_status()
     return r.json()["acked"]
 

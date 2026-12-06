@@ -7,11 +7,12 @@ import sys
 import pytest
 
 from app import antientropy, worker
-from tests.test_replication import (NEW, ROOT, TOKEN, make_payload, manifest_hash, manifest_item, wait_until)
+from tests.conftest import post_signed
+from tests.test_replication import (NEW, ROOT, converged, make_payload, manifest_hash, manifest_item, wait_until)
 
 
-def records(client, ids, token=TOKEN):
-    return client.post("/internal/records", json={"ids": ids}, headers={"X-Node-Token": token})
+def records(client, ids, token=None):
+    return post_signed(client, "/internal/records", {"ids": ids}, token=token)
 
 
 def psql(node: str, sql: str) -> str:
@@ -19,10 +20,6 @@ def psql(node: str, sql: str) -> str:
     r = subprocess.run(["docker", "compose", "exec", "-T", f"node-{node}-db", "psql", "-U", "tickets", "-d", "tickets",
                         "-tA", "-c", sql], check=True, capture_output=True, text=True, cwd=ROOT)
     return r.stdout.strip()
-
-
-def converged(*nodes):
-    return len({manifest_hash(n) for n in nodes}) == 1
 
 
 # ---------------------------------------------------------------- čisté funkcie
@@ -80,7 +77,7 @@ def test_anti_entropy_interval_default_is_15():
 @pytest.mark.parametrize("token", ["zly-token", ""])
 def test_records_bad_token_401(node_b, token):
     assert records(node_b, [], token=token).status_code == 401
-    assert node_b.post("/internal/records", json={"ids": []}).status_code == 401
+    assert node_b.post("/internal/records", json={"ids": []}).status_code == 401  # bez podpisu
 
 
 def test_records_returns_full_records_including_deleted(node_a, node_b):

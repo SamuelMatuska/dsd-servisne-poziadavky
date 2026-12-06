@@ -1,0 +1,210 @@
+"""Bezpečnosť a monitoring: HMAC podpis medziuzlových požiadaviek, CSRF, bezpečnostné hlavičky, /metrics.
+Čisté testy podpisu bežia lokálne, ostatné proti spustenému clusteru (`docker compose up -d`)."""
+import hashlib
+import hmac
+import json
+import time
+
+import pytest
+
+from app import nodeauth
+from tests.conftest import NODE_TOKEN, NODE_URLS, post_signed, sign_headers
+from tests.test_replication import make_op, make_payload, manifest_item, replicate
+
+ENDPOINTS = [("/internal/replicate", {"ops": []}), ("/internal/records", {"ids": []})]
+
+
+# ---------------------------------------------------------------- podpis (čisté funkcie)
+
+def test_sign_produces_hmac_over_node_id_timestamp_and_body(monkeypatch):
+    monkeypatch.setattr(nodeauth.config, "NODE_ID", "B")
+    monkeypatch.setattr(nodeauth.config, "NODE_TOKEN", "tajomstvo")
+    body = b'{"ops": []}'
+    before = int(time.time())
+    h = nodeauth.sign(body)
+    assert h["X-Node-Id"] == "B" and before <= int(h["X-Timestamp"]) <= int(time.time())
+    expected = hmac.new(b"tajomstvo", f"B\n{h['X-Timestamp']}\n".encode() + body, hashlib.sha256).hexdigest()
+    assert h["X-Signature"] == expected
+
+
+def test_sign_differs_for_different_body(monkeypatch):
+    monkeypatch.setattr(nodeauth.config, "NODE_ID", "B")
+    monkeypatch.setattr(nodeauth.config, "NODE_TOKEN", "tajomstvo")
+    ts = int(time.time())
+    assert (nodeauth.compute_signature("tajomstvo", "B", ts, b"a")
+            != nodeauth.compute_signature("tajomstvo", "B", ts, b"b"))
+
+
+# ---------------------------------------------------------------- podpis (integračné testy)
+
+@pytest.mark.parametrize("path,payload", ENDPOINTS)
+def test_valid_signature_accepted(node_b, path, payload):
+    assert post_signed(node_b, path, payload).status_code == 200
+
+
+@pytest.mark.parametrize("path,payload", ENDPOINTS)
+def test_wrong_signature_401(node_b, path, payload):
+    assert post_signed(node_b, path, payload, token="iny-kluc").status_code == 401
+
+
+@pytest.mark.parametrize("path,payload", ENDPOINTS)
+def test_missing_signature_headers_401(node_b, path, payload):
+    assert node_b.post(path, json=payload).status_code == 401
+    assert node_b.post(path, json=payload, headers={"X-Node-Token": NODE_TOKEN}).status_code == 401  # holý token už neplatí
+
+
+@pytest.mark.parametrize("path,payload", ENDPOINTS)
+@pytest.mark.parametrize("offset", [-120, 120])
+def test_timestamp_outside_window_401(node_b, path, payload, offset):
+    assert post_signed(node_b, path, payload, ts=int(time.time()) + offset).status_code == 401
+
+
+def test_timestamp_not_a_number_401(node_b):
+    h = sign_headers(b"{}", "A")
+    assert node_b.post("/internal/replicate", content=b"{}", headers={**h, "X-Timestamp": "vcera"}).status_code == 401
+
+
+@pytest.mark.parametrize("path,payload", ENDPOINTS)
+def test_unknown_node_id_401(node_b, path, payload):
+    assert post_signed(node_b, path, payload, sender="X").status_code == 401
+
+
+@pytest.mark.parametrize("path,payload", ENDPOINTS)
+def test_own_node_id_401(node_b, path, payload):
+    assert post_signed(node_b, path, payload, sender="B").status_code == 401  # uzol B nepríjme požiadavku "od seba"
+
+
+@pytest.mark.parametrize("path,payload", ENDPOINTS)
+def test_modified_body_401(node_b, path, payload):
+    signed_body = json.dumps(payload).encode()
+    other = {**payload, "poznamka": "zmenené po podpise"}
+    assert post_signed(node_b, path, other, body=signed_body).status_code == 401
+
+
+def test_signature_valid_for_other_node_id_401(node_b):
+    """Podpis A sa nedá vydávať za C: X-Node-Id je súčasťou podpísanej správy."""
+    body = json.dumps({"ops": []}).encode()
+    h = sign_headers(body, "A")
+    assert node_b.post("/internal/replicate", content=body, headers={**h, "X-Node-Id": "C"}).status_code == 401
+
+
+def test_op_source_node_must_match_signing_node(node_b, node_c):
+    payload = make_payload(1)  # origin A, source_node A
+    op = make_op(payload)
+    r = replicate(node_b, [op], sender="C")  # podpísané ako C, v operácii source_node A
+    assert r.status_code == 200 and op["op_id"] not in r.json()["acked"]
+    assert manifest_item(node_b, payload["id"]) is None
+    assert op["op_id"] in replicate(node_b, [op], sender="A").json()["acked"]  # od skutočného zdroja prejde
+    replicate(node_c, [op])  # cluster ostane zhodný (A si záznam dotiahne anti-entropy)
+
+
+# ---------------------------------------------------------------- CSRF
+
+def _form(client, **headers):
+    return client.post("/tickets", data={"title": "CSRF test"}, headers=headers, follow_redirects=False)
+
+
+def test_foreign_origin_403(node_a):
+    r = _form(node_a, Origin="http://evil.example")
+    assert r.status_code == 403 and "text/html" in r.headers["content-type"]
+
+
+def test_foreign_origin_with_other_port_403(node_a):
+    assert _form(node_a, Origin="http://localhost:9").status_code == 403
+
+
+def test_null_origin_403(node_a):
+    assert _form(node_a, Origin="null").status_code == 403
+
+
+def test_own_origin_ok(node_a):
+    assert _form(node_a, Origin=NODE_URLS["A"]).status_code == 303
+
+
+def test_foreign_referer_403_when_origin_missing(node_a):
+    assert _form(node_a, Referer="http://evil.example/formular").status_code == 403
+
+
+def test_own_referer_ok_when_origin_missing(node_a):
+    assert _form(node_a, Referer=f"{NODE_URLS['A']}/").status_code == 303
+
+
+def test_origin_takes_precedence_over_referer(node_a):
+    assert _form(node_a, Origin="http://evil.example", Referer=f"{NODE_URLS['A']}/").status_code == 403
+
+
+def test_no_origin_and_no_referer_allowed(node_a):
+    assert _form(node_a).status_code == 303  # curl, testy
+
+
+def test_csrf_blocks_other_post_routes_and_creates_nothing(node_a):
+    before = node_a.get("/api/manifest").json()["manifest_hash"]
+    evil = {"Origin": "http://evil.example"}
+    assert node_a.post("/status/sync", headers=evil).status_code == 403
+    assert node_a.post("/tickets/00000000-0000-0000-0000-000000000000/delete", headers=evil).status_code == 403
+    assert node_a.post("/tickets/00000000-0000-0000-0000-000000000000", data={"title": "x"}, headers=evil).status_code == 403
+    assert node_a.get("/api/manifest").json()["manifest_hash"] == before
+
+
+def test_get_pages_not_affected_by_foreign_origin(node_a):
+    assert node_a.get("/", headers={"Origin": "http://evil.example"}).status_code == 200
+
+
+# ---------------------------------------------------------------- bezpečnostné hlavičky
+
+@pytest.mark.parametrize("path", ["/", "/status", "/tickets/00000000-0000-0000-0000-000000000000"])
+def test_html_responses_have_security_headers(node_a, path):
+    r = node_a.get(path)
+    assert "text/html" in r.headers["content-type"]
+    assert r.headers["x-frame-options"] == "DENY"
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["referrer-policy"] == "same-origin"
+
+
+def test_csrf_rejection_page_has_security_headers(node_a):
+    r = _form(node_a, Origin="http://evil.example")
+    assert r.headers["x-frame-options"] == "DENY" and r.headers["x-content-type-options"] == "nosniff"
+
+
+# ---------------------------------------------------------------- /metrics
+
+def _metrics(client) -> dict[str, float]:
+    r = client.get("/metrics")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/plain")
+    out = {}
+    for line in r.text.splitlines():
+        if line and not line.startswith("#"):
+            name, _, value = line.rpartition(" ")
+            out[name] = float(value)
+    return out
+
+
+def test_metrics_contains_all_series(node_a):
+    m = _metrics(node_a)
+    for series in ('dsd_records{state="active"}', 'dsd_records{state="deleted"}', 'dsd_pending_ops{peer="B"}',
+                   'dsd_pending_ops{peer="C"}', "dsd_inbox_ops_total", "dsd_outbox_ops_total", "dsd_checksum_errors",
+                   'dsd_info{node="A"}'):
+        assert series in m, series
+    assert m['dsd_info{node="A"}'] == 1 and m["dsd_checksum_errors"] == 0
+
+
+def test_metrics_has_help_and_type_lines(node_a):
+    text = node_a.get("/metrics").text
+    assert "# HELP dsd_records" in text and "# TYPE dsd_records gauge" in text
+    assert "# TYPE dsd_inbox_ops_total counter" in text
+
+
+def test_metrics_counts_follow_data(node_a):
+    before = _metrics(node_a)
+    t = node_a.post("/api/tickets", json={"title": "metriky"}).json()
+    mid = _metrics(node_a)
+    assert mid['dsd_records{state="active"}'] == before['dsd_records{state="active"}'] + 1
+    assert mid["dsd_outbox_ops_total"] == before["dsd_outbox_ops_total"] + 1
+    node_a.delete(f"/api/tickets/{t['id']}")
+    after = _metrics(node_a)
+    assert after['dsd_records{state="deleted"}'] == mid['dsd_records{state="deleted"}'] + 1
+    assert after['dsd_records{state="active"}'] == before['dsd_records{state="active"}']
+
+
+def test_metrics_node_label_per_node(node_b):
+    assert 'dsd_info{node="B"}' in _metrics(node_b)
