@@ -41,7 +41,7 @@ def highlight_placeholders(p):
 
 
 for r in paras[6].runs:
-    r.text = r.text.replace("Mená študentov: [doplniť]", "Mená študentov: Samuel Matuška, Atilla Gergely")
+    r.text = r.text.replace("Mená študentov: [doplniť]", "Mená študentov: Samuel Matuška, Atilla Gergely").replace("Študijná skupina: [doplniť]", "Študijná skupina: 4")
 highlight_placeholders(paras[6])
 for r in paras[7].runs:
     r.text = r.text.replace("[doplniť]", "2026/2027")
