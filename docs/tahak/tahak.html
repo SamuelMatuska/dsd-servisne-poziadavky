@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="sk">
+<head>
+<meta charset="utf-8">
+<title>DSD – ťahák a tutoriál ukážky</title>
+<style>
+  @page { size: A4; margin: 10mm 11mm 10mm; }
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, "Helvetica Neue", Arial, sans-serif; font-size: 8.7pt; line-height: 1.3; color: #1a1f2b; margin: 0; }
+  h1 { font-size: 16pt; margin: 0 0 2mm; letter-spacing: -0.3px; }
+  h1 small { font-size: 10pt; font-weight: 500; color: #5b6475; margin-left: 6px; }
+  h2 { font-size: 10.5pt; margin: 3mm 0 1.2mm; color: #1d4ed8; border-bottom: 1.5px solid #dbe3f5; padding-bottom: 1mm; break-after: avoid; }
+  h3 { font-size: 10pt; margin: 3mm 0 1mm; break-after: avoid; }
+  p { margin: 0 0 1.6mm; }
+  ul, ol { margin: 0 0 1.6mm; padding-left: 4.6mm; }
+  li { margin: 0 0 0.4mm; }
+  code { font-family: "SF Mono", Menlo, monospace; font-size: 7.8pt; background: #eef2f9; padding: 0 3px; border-radius: 3px; }
+  pre { font-family: "SF Mono", Menlo, monospace; font-size: 7.8pt; background: #0f172a; color: #e2e8f0; padding: 1.6mm 2.6mm; border-radius: 4px; margin: 0.8mm 0 1.4mm; white-space: pre-wrap; break-inside: avoid; }
+  .page { break-after: page; }
+  .lead { font-size: 9.2pt; background: #f3f6fc; border-left: 4px solid #1d4ed8; padding: 2.4mm 3.4mm; border-radius: 3px; margin-bottom: 2mm; }
+  .cols { columns: 2; column-gap: 7mm; }
+  .cols > * { break-inside: avoid; }
+  .box { break-inside: avoid; background: #f7f8fb; border: 1px solid #e3e7ef; border-radius: 5px; padding: 1.8mm 2.6mm; margin: 0 0 2mm; }
+  .warn { background: #fff7e6; border-color: #f3d29a; }
+  .ok { background: #ecfbf1; border-color: #b6e5c6; }
+  table { width: 100%; border-collapse: collapse; margin: 0.8mm 0 1.8mm; font-size: 8.3pt; break-inside: auto; }
+  th, td { text-align: left; vertical-align: top; padding: 0.8mm 1.6mm; border-bottom: 1px solid #e3e7ef; }
+  th { background: #eef2f9; font-weight: 650; }
+  tr { break-inside: avoid; }
+  .qa { font-size: 7.6pt; line-height: 1.25; }
+  .qa td { padding: 0.55mm 1.4mm; }
+  .qa td:first-child { font-weight: 650; width: 30%; }
+  .step { break-inside: avoid; border: 1px solid #e3e7ef; border-radius: 5px; padding: 1.4mm 2.6mm; margin: 0 0 1.5mm; }
+  .step p { margin: 0.4mm 0 0.4mm; }
+  .step .n { display: inline-block; min-width: 6.5mm; height: 6.5mm; line-height: 6.5mm; text-align: center; border-radius: 50%; background: #1d4ed8; color: #fff; font-weight: 700; font-size: 9pt; margin-right: 2mm; }
+  .step b.t { font-size: 10.2pt; }
+  .say { color: #334155; font-style: italic; }
+  .tag { display: inline-block; font-size: 8pt; font-weight: 650; padding: 0 5px; border-radius: 3px; background: #e0e7ff; color: #3730a3; margin-left: 4px; }
+  .muted { color: #5b6475; }
+  .flow { display: flex; gap: 1.5mm; margin: 1mm 0 2.4mm; }
+  .flow div { flex: 1; background: #f3f6fc; border: 1px solid #dbe3f5; border-radius: 4px; padding: 1.6mm 2mm; font-size: 8.6pt; }
+  .flow div b { display: block; color: #1d4ed8; }
+  .check li { list-style: none; margin-left: -4.6mm; }
+  .check li::before { content: "☐ "; font-size: 10pt; }
+</style>
+</head>
+<body>
+
+<!-- ======================================================= ČASŤ 1: ŤAHÁK -->
+<div>
+<h1>Ťahák: evidencia servisných požiadaviek <small>DT I · variant 2 · Matuška &amp; Gergely</small></h1>
+
+<div class="lead"><b>V 30 sekundách:</b> Tri rovnocenné uzly A, B, C. Každý beží z toho istého Docker obrazu (líši sa len
+<code>NODE_ID</code>) a má vlastné API, worker a vlastnú PostgreSQL na vlastnom volume. Zmena sa uloží lokálne spolu
+s operáciou v <b>outboxe</b> (jedna transakcia). Worker ju posiela ostatným, kým ju nepotvrdia. Príjemca si pamätá
+spracované operácie v <b>inboxe</b>, takže opakované doručenie nespraví duplicitu. Odpojený uzol pracuje ďalej
+a po pripojení sa všetko samo dorovná. Zhodu dokazuje rovnaký <b>manifest_hash</b>. Beží lokálne (Compose)
+aj na <b>3 VM</b> (Docker Swarm, overlay sieť).</div>
+
+<h2>Ako putuje jedna zmena</h2>
+<div class="flow">
+  <div><b>1. Zápis</b>Používateľ zmení záznam na A. V jednej transakcii: <code>tickets</code> + <code>outbox</code> + riadky doručenia pre B a C.</div>
+  <div><b>2. Odoslanie</b>Worker A každé 2 s pošle dávku (max. 100) cez <code>POST /internal/replicate</code>, podpísanú HMAC.</div>
+  <div><b>3. Príjem</b>B overí podpis, checksum a pôvod. V jednej transakcii zapíše záznam a <code>op_id</code> do inboxu.</div>
+  <div><b>4. Potvrdenie</b>B vráti zoznam prijatých <code>op_id</code>, A ich označí <code>delivered_at</code>.</div>
+  <div><b>5. Kontrola</b>Každých 15 s anti-entropy porovná manifesty a chýbajúce záznamy stiahne.</div>
+</div>
+
+<div class="cols">
+<div class="box">
+<h3>Kľúčové pojmy (jedna veta)</h3>
+<ul>
+<li><b>Outbox</b>: operácie na odoslanie v tej istej DB a transakcii ako zmena. Nič sa nestratí ani pri páde a reštarte.</li>
+<li><b>Inbox</b>: <code>op_id</code> spracovaných operácií. Druhé doručenie sa len potvrdí (idempotencia).</li>
+<li><b>At-least-once + idempotencia</b> = efektívne exactly-once.</li>
+<li><b>Verzia</b>: každá zmena +1. Príjemca berie len vyššiu verziu, takže poradie doručenia nevadí.</li>
+<li><b>Tombstone</b>: zmazanie = <code>deleted=true</code>, verzia +1. Záznam sa nevráti späť a GET vráti 404.</li>
+<li><b>Pravidlo vlastníka</b>: záznam mení len uzol, kde vznikol (<code>origin_node</code>), inak 403. Preto nie sú konflikty.</li>
+<li><b>Checksum</b>: SHA-256 kanonického JSON polí záznamu. Odhalí poškodenie.</li>
+<li><b>Manifest</b>: zoznam (ID, verzia, zmazaný, checksum) a jeho hash. Rovnaký hash na všetkých uzloch = rovnaké dáta.</li>
+<li><b>Anti-entropy</b>: porovnanie manifestov a stiahnutie chýbajúcich alebo starších záznamov cez <code>POST /internal/records</code>. Doplní aj prázdnu DB.</li>
+<li><b>HMAC</b>: podpis <code>X-Node-Id</code> + <code>X-Timestamp</code> + telo kľúčom <code>NODE_TOKEN</code>. Okno ±5 min, zlý podpis = 401.</li>
+</ul>
+</div>
+
+<div class="box">
+<h3>Kontajnery a infraštruktúra</h3>
+<ul>
+<li><b>Uzol = 3 kontajnery</b>: <code>api</code> (FastAPI + UI), <code>worker</code> (rovnaký obraz, <code>python -m app.worker</code>), <code>db</code> (PostgreSQL 16 + volume <code>db_a|b|c</code>).</li>
+<li><b>Siete</b>: <code>net_a|b|c</code> sú interné a DB je len tam. <code>cluster</code> je medziuzlová sieť len pre api a worker. Na VM je to <b>overlay</b> (VXLAN, UDP 4789).</li>
+<li><b>Healthchecky</b>: api volá <code>/health</code> (aj DB) každých 5 s, db <code>pg_isready</code>, worker čerstvosť heartbeat súboru (&lt; 30 s).</li>
+<li><b>Obnova</b>: Compose <code>restart: unless-stopped</code> (po páde procesu), Swarm <code>restart_policy: any</code> (nahradí aj unhealthy).</li>
+<li><b>Logy</b>: Dozzle so všetkými kontajnermi (:9999, na VM :19999). <b>Metriky</b>: <code>GET /metrics</code> (Prometheus).</li>
+<li><b>Nasadenie</b>: <code>docker compose up -d</code> lokálne. <code>deploy/vms.sh</code> vytvorí 3 Lima VM a Swarm, <code>deploy/deploy.sh</code> zostaví obraz a urobí <code>docker stack deploy</code>.</li>
+<li><b>Výpadok</b>: lokálne odpojenie od siete <code>cluster</code> (<code>scripts/partition.sh</code>), na VM firewall na UDP 4789 (<code>deploy/partition-vm.sh</code>).</li>
+</ul>
+</div>
+
+<div class="box">
+<h3>Čísla, ktoré sa oplatí vedieť</h3>
+<table>
+<tr><td>Worker interval / backoff</td><td>2 s / 2·4·8·10 s pri chybe</td></tr>
+<tr><td>Anti-entropy</td><td>pri štarte + každých 15 s</td></tr>
+<tr><td>Dávka / limit endpointu</td><td>100 operácií / max. 500</td></tr>
+<tr><td>Porty Compose / VM</td><td>8001–8003, Dozzle 9999 / 18001–18003, 19999</td></tr>
+<tr><td>Testy</td><td><b>120</b> (pytest, proti bežiacim uzlom)</td></tr>
+<tr><td>Jednotný test</td><td><b>10/10</b> lokálne aj na 3 VM + oba doplnky</td></tr>
+<tr><td>Replikácia / dorovnanie</td><td>~1–3 s / ~3–5 s po pripojení</td></tr>
+<tr><td>DB tabuľky</td><td><code>tickets</code>, <code>outbox</code>, <code>outbox_delivery</code>, <code>inbox</code></td></tr>
+</table>
+</div>
+
+<div class="box">
+<h3>HTTP kódy a endpointy</h3>
+<ul>
+<li><code>/api/tickets</code> CRUD: 201, 404 (neexistuje alebo zmazaný), <b>403</b> (cudzí), 422 (validácia).</li>
+<li><code>POST /api/sync</code>: 200, <b>503</b> (peer nedostupný, operácie ostanú), 409 (sync už beží). Robí push aj pull.</li>
+<li><code>/internal/replicate</code>, <code>/internal/records</code>: 401 (zlý podpis), 422.</li>
+<li><code>/health</code> 200/503 · <code>/api/status</code> · <code>/api/manifest</code> · <code>/metrics</code> · UI <code>/</code> a <code>/status</code>.</li>
+</ul>
+</div>
+
+<div class="box warn">
+<h3>Obmedzenia (povedať sami)</h3>
+<ul>
+<li>UI bez prihlasovania (proti CSRF len kontrola <code>Origin</code>), jeden zdieľaný kľúč uzlov, bez TLS.</li>
+<li>Pravidlo vlastníka: cudzí záznam sa nedá meniť. Keď vlastník padne natrvalo, nezmení ho nikto.</li>
+<li>Úplná replikácia bez shardingu. Outbox, inbox ani tombstony sa nečistia.</li>
+<li>Compose nereštartuje <code>unhealthy</code> kontajner (len spadnutý), to robí Swarm. Swarm má jedného managera (<code>dsd-a</code>).</li>
+</ul>
+</div>
+</div>
+</div>
+
+<!-- ======================================================= OTÁZKY -->
+<div class="page">
+<h1 style="margin-top:2mm">Otázky, ktoré môžu prísť <small>krátka odpoveď, podrobne v docs/obhajoba.md</small></h1>
+<table class="qa">
+<tr><th>Otázka</th><th>Odpoveď</th></tr>
+<tr><td>Prečo outbox?</td><td>Zmena a operácia na odoslanie sa uložia naraz (jedna transakcia). Pri priamom posielaní by sa pri výpadku zmena uložila a operácia stratila. Outbox je v DB na volume, takže prežije reštart.</td></tr>
+<tr><td>Prečo inbox?</td><td>Odosielateľ môže poslať to isté viackrát (stratené potvrdenie). Inbox si pamätá <code>op_id</code>, takže druhé doručenie nič nezmení.</td></tr>
+<tr><td>At-least-once vs. exactly-once?</td><td>Doručujeme aspoň raz a exactly-once dosiahneme účinkom: duplicitu inbox ignoruje.</td></tr>
+<tr><td>Prečo nevznikajú konflikty?</td><td>Pravidlo vlastníka: meniť smie len uzol, kde záznam vznikol (inak 403). Každý záznam má jediného pisateľa.</td></tr>
+<tr><td>Čo keď príde v2 skôr ako v1?</td><td>Payload nesie celý stav záznamu. Zapíše sa v2 a neskoršia v1 sa ignoruje (nižšia verzia).</td></tr>
+<tr><td>Prečo nie posledný zápis podľa času (LWW)?</td><td>Poradie určuje verzia, nie hodiny. Pri rozídených hodinách by LWW stratilo zápis.</td></tr>
+<tr><td>CAP, aký model?</td><td><b>AP + eventual consistency.</b> Pri rozdelení každý uzol pracuje lokálne a po spojení sa dorovná. Cena: počas výpadku nejde meniť cudzí záznam.</td></tr>
+<tr><td>Split-brain?</td><td>Nevzniká, lebo nemáme zdieľaný zápis. Obe strany môžu vytvárať (UUID), ale ten istý záznam mení len vlastník.</td></tr>
+<tr><td>Ako funguje mazanie?</td><td>Tombstone: <code>deleted=true</code>, verzia +1, replikuje sa ako každá zmena. GET vráti 404, v manifeste ostane.</td></tr>
+<tr><td>Ako overíte integritu?</td><td>Checksum SHA-256 na záznam (prepočítaný z polí) a <code>manifest_hash</code> zo zoradeného zoznamu. Rovnaký hash = rovnaké dáta. Zmena v DB „bokom“ sa zjaví v <code>checksum_errors</code>.</td></tr>
+<tr><td>Čo ak worker spadne uprostred?</td><td>Neodoslané ostane v outboxe. Odoslané a nepotvrdené pošle znova a inbox to vybaví.</td></tr>
+<tr><td>Uzol príde o celú DB?</td><td>Anti-entropy: porovná manifest a stiahne chýbajúce záznamy. Ukážka <code>scripts/demo.sh --resync</code>.</td></tr>
+<tr><td>Ako sa uzly overujú? Replay?</td><td>HMAC-SHA256 zdieľaným kľúčom nad ID uzla, časom a telom. Okno ±5 min, kľúč po sieti nejde, zmenené telo = 401. Replay v okne je neškodný vďaka idempotencii. V ostrej prevádzke TLS a kľúč pre každý uzol.</td></tr>
+<tr><td>Prečo vlastná DB na uzol?</td><td>Uzol musí fungovať bez ostatných. Spoločná DB by bola jediný bod zlyhania a výpadok by sa nedal simulovať.</td></tr>
+<tr><td>Čo je overlay sieť?</td><td>Sieť Swarmu cez viac hostiteľov (VXLAN tunel, UDP 4789). <code>node-b-api</code> na VM B dosiahne <code>node-a-api</code> na VM A podľa mena.</td></tr>
+<tr><td>Čo robí healthcheck?</td><td>Docker periodicky spúšťa test. Stav healthy/unhealthy, <code>depends_on: service_healthy</code> (api až po DB). Swarm unhealthy úlohu nahradí.</td></tr>
+<tr><td>Zaseknutý worker?</td><td>Starý heartbeat → <code>unhealthy</code>. Compose reštartuje len spadnutý proces, unhealthy vymení Swarm.</td></tr>
+<tr><td>Ako dokážete, že sú to 3 VM?</td><td><code>limactl list</code>, rôzne hostname, jadro a IP, <code>docker node ls</code> (3 hostitelia), <code>docker stack ps</code> (každý uzol na inej VM).</td></tr>
+<tr><td>Čo keď padne manager Swarmu?</td><td>Jediný manager <code>dsd-a</code>: B a C bežia ďalej, ale Swarm nenahradí spadnuté úlohy. V praxi 3 manageri (Raft 2 z 3). <b>Naživo neskúšať.</b></td></tr>
+<tr><td>Prečo nie Kafka/RabbitMQ?</td><td>Broker by bol ďalší centrálny bod. Outbox v tej istej DB dá atomicitu bez 2PC a inbox s anti-entropy by sme potrebovali aj tak.</td></tr>
+<tr><td>Prečo nie Raft, CRDT, multi-master?</td><td>Raft odmieta zápisy v menšinovej časti siete, čo je opak zadania. CRDT by riešilo súbežnú úpravu (rozšírenie). Zdieľaná DB = bod zlyhania.</td></tr>
+<tr><td>Ako to škáluje?</td><td>Zmena = N−1 doručení, anti-entropy porovnáva celý manifest. Pre veľa dát Merkle strom a sharding.</td></tr>
+<tr><td>Operácia, ktorú príjemca stále odmieta?</td><td>Ostane v outboxe s <code>attempts</code> a <code>last_error</code>, panel ju ukáže ako čakajúcu. Dead-letter fronta nie je (obmedzenie).</td></tr>
+<tr><td>Krok 8 je len simulácia?</td><td>Skutočné dvojité doručenie tej istej dávky overuje test <code>test_replay_same_batch_is_idempotent</code>.</td></tr>
+<tr><td>Prežijú dáta nový kontajner?</td><td>Áno, sú vo volume: <code>docker compose up -d --force-recreate node-b-db node-b-api node-b-worker</code> a rovnaký hash na <code>/status</code>.</td></tr>
+<tr><td>Prečo <code>docker kill</code> v Compose neobnoví kontajner?</td><td>Docker ho berie ako ručné zastavenie. Pád ukazujeme cez <code>kill</code> PID 1 zvnútra (<code>--recovery</code>). V Swarme <code>docker kill</code> stačí.</td></tr>
+</table>
+</div>
+
+<!-- ======================================================= ČASŤ 2: TUTORIÁL -->
+<div>
+<h1>Tutoriál: ukážka funkčnosti <small>na 3 VM; lokálne rovnako bez <code>--vm</code></small></h1>
+
+<div class="box warn">
+<h3>0. Pred obhajobou (doma alebo 10 min pred)</h3>
+<ul class="check">
+<li>Mac na nabíjačke. V termináli zabrániť spánku (inak po pár minútach zaspí a VM sa zastavia):</li>
+</ul>
+<pre>caffeinate -dimsu &amp;</pre>
+<ul class="check">
+<li>Spustiť VM a Swarm (VM A štartuje prvá, trvá 1–2 min). Stack je na nich nasadený a nabehne sám:</li>
+</ul>
+<pre>cd ~/dsd-servisne-poziadavky
+deploy/vms.sh
+deploy/partition-vm.sh heal b        # pre istotu, nič nepokazí</pre>
+<ul class="check">
+<li>Overiť, že všetky 3 uzly odpovedajú a služby sú 1/1:</li>
+</ul>
+<pre>curl -s localhost:18001/health; curl -s localhost:18002/health; curl -s localhost:18003/health
+limactl shell dsd-a -- sudo docker service ls</pre>
+<ul class="check">
+<li>Otvoriť v prehliadači: <code>http://localhost:18001/status</code> (panel A), <code>http://localhost:18002</code> (UI B), <code>http://localhost:19999</code> (logy).</li>
+<li><b>Nespúšťať</b> <code>deploy/deploy.sh</code> (build potrebuje internet). VM počas ukážky nevypínať.</li>
+</ul>
+</div>
+
+<h2>1. Spustenie jednotného testu</h2>
+<pre>scripts/demo.sh --vm --pause</pre>
+<p>Pred každým krokom skript vypíše, čo urobí, a čaká na <b>Enter</b>. Pri každej kontrole vypíše <b>PASS</b>. Kým krok beží, Enter nestláčaj (spotreboval by sa v ďalšej pauze).</p>
+
+<div class="step"><span class="n">1</span><b class="t">Spustenie uzlov A, B, C</b> <span class="tag">Študent 2</span>
+<p>Skript vypíše <code>docker node ls</code> a <code>docker stack ps</code>: každý uzol beží na inej VM.</p>
+<p class="say">„Tri uzly z jedného obrazu, líšia sa len NODE_ID a PEERS. Každý má api, worker a vlastnú DB s volume. Všetko má healthcheck.“</p>
+<p><b>Ukáž:</b> panel <code>/status</code>, všetky tri uzly online a rovnaký hash.</p></div>
+
+<div class="step"><span class="n">2</span><b class="t">Záznam na A sa objaví na B a C</b> <span class="tag">Študent 1</span>
+<p class="say">„Zápis je jedna transakcia: záznam, operácia v outboxe a doručenie pre B a C. Worker to do 2 s pošle, B a C overia checksum.“</p>
+<p><b>Voliteľne:</b> vytvor záznam v UI na A (18001) a obnov UI B (18002), záznam tam je.</p></div>
+
+<div class="step"><span class="n">3</span><b class="t">Odpojenie uzla B</b> <span class="tag">Študent 2</span>
+<p class="say">„Na VM B zahadzujeme overlay prevádzku firewallom. UI a DB uzla B bežia ďalej, len nevidí A ani C.“</p>
+<p><b>Ukáž:</b> panel A ukazuje B ako <b>offline</b>.</p></div>
+
+<div class="step"><span class="n">4</span><b class="t">Rozdielne údaje počas výpadku</b> <span class="tag">Študent 1</span>
+<p class="say">„A vytvoril záznam, upravil T1 na verziu 2 a zmazal T0 (tombstone). B vytvoril vlastný záznam. Úprava T1 na B dostala 403, lebo meniť smie len vlastník.“</p>
+<p><b>Voliteľne:</b> v UI B (18002) vytvor záznam, funguje aj počas výpadku.</p></div>
+
+<div class="step"><span class="n">5</span><b class="t">Synchronizácia počas výpadku bezpečne zlyhá</b> <span class="tag">Študent 2</span>
+<p class="say">„Sync vráti 503, operácie sa nemažú, pribudne počet pokusov a dôvod. Reštart DB a workera uzla B počas výpadku: počet čakajúcich operácií je rovnaký, lebo outbox je vo volume.“</p></div>
+
+<div class="step"><span class="n">6</span><b class="t">Obnovenie spojenia</b> <span class="tag">Študent 2</span>
+<p class="say">„Pripojíme B späť a nič iné nerobíme.“</p></div>
+
+<div class="step"><span class="n">7</span><b class="t">Doplnenie chýbajúcich operácií</b> <span class="tag">Študent 1</span>
+<p class="say">„Workery samé poslali, čo čakalo. Hash je na všetkých troch rovnaký, outboxy sú prázdne. T0 vracia 404, ale v manifeste je ako tombstone.“</p>
+<p><b>Ukáž:</b> panel, B zase online, pending 0, hash zelený.</p></div>
+
+<div class="step"><span class="n">8</span><b class="t">Opakovaná synchronizácia bez duplicít</b> <span class="tag">Študent 1</span>
+<p class="say">„Simulovali sme stratenú potvrdenku. A poslal operácie znova, B a C ich podľa op_id v inboxe len potvrdili. Inbox sa nezväčšil, počty ani hash sa nezmenili.“</p></div>
+
+<div class="step"><span class="n">9</span><b class="t">Porovnanie manifestov</b> <span class="tag">Študent 1</span>
+<p class="say">„Tabuľka: počty, manifest_hash, ID, verzie. Rovnaké hashe znamenajú zhodný každý záznam, jeho verziu aj checksum. checksum_errors je prázdne.“</p>
+<p><b>Pozor:</b> v pauze pred krokom 10 <b>nič nevytváraj</b> (krok 10 porovnáva hash pred a po).</p></div>
+
+<div class="step"><span class="n">10</span><b class="t">Reštart uzla B, dáta ostávajú</b> <span class="tag">Študent 2</span>
+<p class="say">„Reštartujeme api, worker aj DB uzla B (na VM <code>docker service update --force</code>). Dáta sú vo volume, hash je rovnaký a záznam z výpadku tam je.“</p>
+<p>Na konci: <b>VÝSLEDOK: všetkých 10 krokov PASS</b>.</p></div>
+</div>
+
+<div>
+<h2>2. Doplnky, keď sa spýtajú</h2>
+
+<div class="box">
+<h3>„Dokážte, že sú to naozaj 3 počítače“</h3>
+<pre>limactl list
+for n in a b c; do limactl shell dsd-$n -- bash -c 'echo "$(hostname) | $(uname -sr) | $(hostname -I | cut -d" " -f1)"'; done
+limactl shell dsd-a -- sudo docker node ls
+limactl shell dsd-b -- sudo docker ps --format '{{.Names}}'     # na VM B len kontajnery uzla B (+ Dozzle)</pre>
+<p class="muted">Najpresvedčivejšie: <code>limactl stop dsd-b</code>. A a C bežia ďalej a panel ukáže B offline. Potom <code>limactl start dsd-b</code> a B sa do ~1 min sám dorovná. <b>Nikdy nevypínaj <code>dsd-a</code></b> (je to manager). Kým je B vypnutá, demo nespúšťaj.</p>
+</div>
+
+<div class="box">
+<h3>„Čo ak uzol príde o celú databázu?“ / „Obnoví sa spadnutý kontajner?“</h3>
+<pre>scripts/demo.sh --vm --resync       # 10 krokov + zmaže DB uzla B (aj volume), B sa sám doplní (~2–3 min)
+scripts/demo.sh --vm --recovery     # 10 krokov + zabije api a worker B (obnovia sa) + resync</pre>
+<p class="muted">Rýchlejšie: ukáž uložený výstup <code>docs/dokumentacia/demo-vm-vystup.txt</code> (10/10 + oba doplnky PASS). V logu workera B (Dozzle) je <code>{"event": "anti_entropy", "peer": "A", "pulled": N}</code>.</p>
+</div>
+
+<h2>3. Ručná ukážka v UI (ak chcú klikať sami)</h2>
+<ol>
+<li>UI A <code>localhost:18001</code>: <b>Vytvoriť požiadavku</b>. Na UI B <code>localhost:18002</code> sa do pár sekúnd objaví.</li>
+<li>Odpojiť B: <code>deploy/partition-vm.sh cut b</code>. Panel A ukáže B offline.</li>
+<li>Na A uprav svoju požiadavku. Na B vytvor novú, funguje lokálne. Na B otvor požiadavku od A: je len na čítanie (cudzí záznam, API by vrátilo 403).</li>
+<li>Panel A: tlačidlo <b>Synchronizovať teraz</b> zlyhá (B nedostupný), operácie čakajú (<i>pending</i> &gt; 0).</li>
+<li>Pripojiť B: <code>deploy/partition-vm.sh heal b</code>. Do ~10 s je všetko dorovnané: pending 0, rovnaký hash, zmeny sú na oboch.</li>
+<li>Metriky: <code>curl -s localhost:18001/metrics</code>. Manifest: <code>curl -s localhost:18001/api/manifest | jq .manifest_hash</code>.</li>
+</ol>
+<p class="muted">Lokálne (bez VM) je to isté s portami 8001–8003 a <code>scripts/partition.sh cut|heal b</code>.</p>
+
+<h2>4. Keď niečo nejde</h2>
+<table>
+<tr><th>Problém</th><th>Riešenie</th></tr>
+<tr><td>Prerušil som demo (Ctrl+C), B ostal odpojený</td><td><code>deploy/partition-vm.sh heal b</code> (lokálne <code>scripts/partition.sh heal b</code>)</td></tr>
+<tr><td>Krok 7 trvá dlhšie</td><td>Worker po chybe čaká až 10 s, skript čaká sám. Prípadne <code>curl -X POST localhost:18001/api/sync</code>.</td></tr>
+<tr><td>Mac zaspal alebo VM boli pozastavené</td><td>Porovnať <code>date -u</code> a <code>limactl shell dsd-b -- date -u</code> (rozdiel nad 300 s = 401 pri podpise). Otvoriť <code>localhost:18001-18003/health</code>.</td></tr>
+<tr><td>Prerušené <code>--resync</code> (B bez DB)</td><td><code>limactl shell dsd-a -- sudo docker service scale dsd_node-b-db=1</code>, potom <code>… sudo docker service update --force dsd_node-b-api</code> a to isté pre <code>dsd_node-b-worker</code>.</td></tr>
+<tr><td>VM vôbec nejdú</td><td>Záloha lokálne: <code>docker compose up -d</code> a <code>scripts/demo.sh --pause</code> (porty 8001–8003, Dozzle 9999). Ukázať aj <code>demo-vm-vystup.txt</code> ako dôkaz behu na 3 VM.</td></tr>
+</table>
+
+<p><b>Po obhajobe:</b> <code>deploy/vms.sh stop</code> (vypne VM, dáta ostanú) a <code>kill %1</code> (ukončí caffeinate).</p>
+</div>
+
+</body>
+</html>
