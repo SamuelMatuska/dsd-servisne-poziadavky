@@ -16,8 +16,9 @@ fi
 
 if [[ -f .env ]]; then set -a; source .env; set +a; fi   # NODE_TOKEN (viď .env.example)
 
-IMAGE_TAG=$(git rev-parse --short HEAD)
-if [[ -n $(git status --porcelain --untracked-files=no -- app Dockerfile requirements.txt) ]]; then
+# Bez gitu (napr. rozbalený ZIP) je značka "local".
+IMAGE_TAG=$(git rev-parse --short HEAD 2>/dev/null || echo local)
+if git rev-parse --git-dir >/dev/null 2>&1 && [[ -n $(git status --porcelain --untracked-files=no -- app Dockerfile requirements.txt) ]]; then
   IMAGE_TAG="$IMAGE_TAG-dirty-$(git diff HEAD -- app Dockerfile requirements.txt | shasum | cut -c1-6)"
 fi
 echo "== obraz dsd-app:$IMAGE_TAG"

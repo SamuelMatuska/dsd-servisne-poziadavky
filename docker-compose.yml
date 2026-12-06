@@ -6,8 +6,13 @@
 #   cluster      – medziuzlová sieť (api všetkých uzlov); jej odpojením simulujeme výpadok uzla
 #   net_a|b|c    – interná sieť uzla (api <-> db); db nie je dostupná z iných uzlov
 
+x-logging: &logging  # rotácia logov Dockeru, aby json-file nerástol bez obmedzenia
+  driver: json-file
+  options: {max-size: "10m", max-file: "3"}
+
 x-api: &api
   image: dsd-app:local  # jeden spoločný obraz pre api aj worker všetkých uzlov
+  logging: *logging
   build: .
   restart: unless-stopped
   healthcheck:
@@ -19,6 +24,7 @@ x-api: &api
 
 x-worker: &worker
   image: dsd-app:local
+  logging: *logging
   build: .
   command: ["python", "-m", "app.worker"]
   init: true  # PID 1 = tini: preposiela SIGTERM workeru, takže `stop`/`kill 1` neodkladá 10 s a kontajner sa hneď obnoví
@@ -33,6 +39,7 @@ x-worker: &worker
 
 x-db: &db
   image: postgres:16
+  logging: *logging
   restart: unless-stopped
   environment:
     POSTGRES_USER: tickets
@@ -152,7 +159,7 @@ services:
 
   # ---------- centralizované logy ----------
   # Dozzle zobrazuje logy všetkých kontajnerov (api aj worker všetkých uzlov) na jednom mieste.
-  # Číta ich cez Docker socket (len na čítanie). Host port 9999 (8080 býva obsadený), viazaný len na localhost.
+  # Číta ich cez Docker socket (`:ro` chráni len súbor, nie Docker API, preto len na localhost). Host port 9999 (8080 býva obsadený), viazaný len na localhost.
   dozzle:
     image: amir20/dozzle:v11.3.5
     restart: unless-stopped

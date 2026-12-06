@@ -13,7 +13,8 @@ Návrh a rozhodnutia: [docs/superpowers/specs/2026-10-24-dsd-servisne-poziadavky
 ## Architektúra
 
 Uzol = tri kontajnery z jedného obrazu: **api** (FastAPI + webové rozhranie), **worker** (posiela čakajúce operácie)
-a **db** (PostgreSQL 16 s vlastným volume). Uzly medzi sebou hovoria len cez HTTP (`POST /internal/replicate`),
+a **db** (PostgreSQL 16 s vlastným volume). Uzly medzi sebou hovoria len cez HTTP (`POST /internal/replicate`,
+`POST /internal/records`, podpísané HMAC),
 databázu cudzieho uzla nikdy nevidia.
 
 ```mermaid
@@ -147,7 +148,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt     # raz
 ```
 
 Čisté funkcie (checksum, manifest, konfigurácia) sa testujú samostatne; ostatné testy idú proti bežiacim uzlom:
-replikácia, idempotencia (rovnaká dávka 2×), nesprávne poradie, tombstone, pravidlo vlastníka (403), zlý token (401),
+replikácia, idempotencia (rovnaká dávka 2×), nesprávne poradie, tombstone, pravidlo vlastníka (403), zlý podpis (401),
 zlý checksum a nesúhlasný pôvod, bezpečné zlyhanie `/api/sync` (503), prežitie reštartu databázy, webové UI. Testy
 čítajú `NODE_TOKEN` z prostredia alebo z `.env`. Proti VM ide len replikačná časť, ktorá nepotrebuje Docker na tomto
 počítači: `NODE_A_URL=http://localhost:18001 NODE_B_URL=http://localhost:18002 NODE_C_URL=http://localhost:18003
@@ -222,7 +223,7 @@ skončí s kódom 1. Dáta nemaže, a ak by skončil uprostred výpadku, uzol B 
 | Docker Compose, rovnaký obraz, odlišný `NODE_ID` | `docker-compose.yml` (`NODE_ID`, `PEERS`); `NODE_ID` je povinný ([app/config.py](app/config.py)) | `docker compose config` |
 | Spustenie troch uzlov z konfigurácie | `docker compose up -d`; na VM `deploy/deploy.sh` | demo krok 1 |
 | Vlastná databáza pre každý uzol | `db_a`, `db_b`, `db_c` v oddelených sieťach `net_a|b|c` | demo krok 4 (B nevidí A) |
-| Online replikácia (automatická aj manuálna) | worker každé 2 s; `POST /api/sync`, tlačidlo „Synchronizovať teraz“ | demo krok 2, `/status` |
+| Online replikácia (automatická aj manuálna) | worker každé 2 s; `POST /api/sync` (push + stiahnutie chýbajúcich), tlačidlo „Synchronizovať teraz“ (push) | demo krok 2, `/status` |
 | Zachovanie údajov po reštarte | volumes | demo krok 10 |
 | Jednoduchý stavový panel uzlov | `/status` ([app/templates/status.html](app/templates/status.html)): online/offline, počty, čakajúce operácie, posledná chyba, hash, zhoda | `http://localhost:8001/status` |
 
@@ -236,14 +237,15 @@ skončí s kódom 1. Dáta nemaže, a ak by skončil uprostred výpadku, uzol B 
 | Automatická synchronizácia po pripojení | worker so spätným odstupom, bez zásahu človeka | demo krok 7 |
 | Idempotentné opakovanie operácií | `inbox` podľa `op_id` | demo krok 8 (stratená potvrdenka, opätovné doručenie), test `test_replay_same_batch_is_idempotent` |
 | Health checks | viď vyššie | `docker compose ps` |
-| Centralizované logovanie | Dozzle (Compose: port 9999; Swarm: global služba, port 19999) zbiera logy všetkých kontajnerov; logy sú JSON na stdout | `http://localhost:9999` |
+| Centralizované logovanie | Dozzle (Compose: port 9999; Swarm: global služba, port 19999) zobrazuje logy všetkých kontajnerov (worker píše JSON, api prístupový log uvicornu; v Compose rotácia 10 MB × 3) | `http://localhost:9999` |
 | Automatické nasadenie | [deploy/deploy.sh](deploy/deploy.sh), `docker compose up -d` | `deploy/deploy.sh` |
 | Tri VM (plné hodnotenie) | Lima VM `dsd-a|b|c`, Swarm, overlay sieť | `scripts/demo.sh --vm` |
 
 ## Štruktúra
 
 ```
-app/            kód uzla (main.py API, web.py UI, tickets.py zápis, replication.py, worker.py, integrity.py, db.py, schema.sql)
+app/            kód uzla (main.py API, web.py UI, tickets.py zápis, replication.py, antientropy.py, nodeauth.py HMAC,
+                metrics.py, worker.py, integrity.py, db.py, schema.sql)
 tests/          pytest (checksum, manifest, API, replikácia, UI)
 scripts/        demo.sh (scenár obhajoby), partition.sh (výpadok uzla na 1 hoste)
 deploy/         3 VM: vms.sh, deploy.sh, stack.yml, partition-vm.sh

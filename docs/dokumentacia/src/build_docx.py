@@ -1,6 +1,6 @@
 """Vygeneruje dokumentáciu projektu podľa šablóny predmetu (docs/zadanie/Sablona_DT_semestralna_praca.docx).
 
-Spustenie (z koreňa repa, potrebuje python-docx):
+Spustenie (z koreňa repa, potrebuje python-docx a šablónu z docs/zadanie/, ktorá v odovzdanom ZIP-e nie je):
     python docs/dokumentacia/src/build_docx.py
 Výstup: docs/dokumentacia/Dokumentacia_DT1_servisne_poziadavky.docx
 """
@@ -252,7 +252,7 @@ table(["Požiadavka zo zadania", "Riešenie v projekte"], [
     ["Docker Compose, rovnaký obraz, iné `NODE_ID`", "`docker-compose.yml`; na 3 VM `deploy/stack.yml` (Docker Swarm)"],
     ["Spustenie troch uzlov z konfigurácie", "`docker compose up -d`, na VM `deploy/deploy.sh`"],
     ["Vlastná databáza pre každý uzol", "každá DB je len v internej sieti svojho uzla (`net_a|b|c`)"],
-    ["Automatická alebo manuálna online replikácia", "obe: worker každé 2 s a `POST /api/sync` (tlačidlo v UI)"],
+    ["Automatická alebo manuálna online replikácia", "obe: worker každé 2 s, `POST /api/sync` a tlačidlo *Synchronizovať teraz* v UI"],
     ["Zachovanie údajov po reštarte kontajnera", "dáta aj outbox sú v PostgreSQL na volume"],
     ["Jednoduchý stavový panel uzlov", "stránka `/status` a `GET /api/status`"],
     ["Rozšírenie: odpojenie uzla, lokálna práca", "`scripts/partition.sh`, na VM `deploy/partition-vm.sh`; zápis vždy lokálne"],
@@ -307,7 +307,7 @@ P("Uzol tvoria tri kontajnery z jedného obrazu: **api** (FastAPI + UI), **worke
   "a **db** (PostgreSQL s vlastným volume). Uzly spolu komunikujú výhradne cez HTTP (`POST /internal/replicate`, "
   "`POST /internal/records`), každá požiadavka je podpísaná HMAC; databázu iného uzla nikdy priamo nevidia.")
 bullets([
-    "`cluster` – medziuzlová sieť, sú v nej len api a worker každého uzla. V Compose je to bridge sieť, na 3 VM "
+    "`cluster` – medziuzlová sieť, sú v nej len api a worker každého uzla (na VM aj Dozzle). V Compose je to bridge sieť, na 3 VM "
     "Swarm *overlay* sieť (VXLAN, UDP 4789). Odpojením uzla od tejto siete simulujeme výpadok.",
     "`net_a`, `net_b`, `net_c` – interná sieť uzla (api, worker, db). Databáza je len tu, iné uzly ju nedosiahnu.",
 ])
@@ -365,7 +365,7 @@ P("**Anti-entropy:** outbox doručí operácie, ktoré na uzle vznikli, ale uzol
   "Pri rozdiele nájde v manifeste peera ID, ktoré lokálne chýbajú alebo majú nižšiu verziu, stiahne ich cez "
   "`POST /internal/records` a aplikuje podľa rovnakých pravidiel ako príjem operácie (platný checksum, nemenný "
   "pôvod, len vyššia verzia). Stiahnutý záznam sa ďalej nešíri ani nezapisuje do inboxu. To isté spraví aj "
-  "manuálna synchronizácia `POST /api/sync`.")
+  "manuálna synchronizácia `POST /api/sync`; tlačidlo v UI (`POST /status/sync`) len odošle čakajúce operácie.")
 H2("3.5 Konflikty, duplicity a výpadky")
 table(["Situácia", "Riešenie"], [
     ["Súbežná úprava toho istého záznamu na dvoch uzloch", "nemôže nastať: meniť a mazať smie len vlastník (`origin_node`), inde HTTP 403. "
@@ -438,7 +438,7 @@ table(["Metóda a cesta", "Popis", "Odpovede"], [
 ], [4.6, 7.4, 4.0])
 P("**Autentifikácia uzlov:** každá požiadavka na `/internal/*` nesie hlavičky `X-Node-Id`, `X-Timestamp` a "
   "`X-Signature` = HMAC-SHA256 kľúčom `NODE_TOKEN` nad ID uzla, časom a surovým telom (`app/nodeauth.py`). "
-  "Príjemca podpis overí v konštantnom čase (`hmac.compare_digest`), odmietne požiadavku staršiu ako 5 minút "
+  "Príjemca podpis overí v konštantnom čase (`hmac.compare_digest`), odmietne požiadavku s časom mimo okna ±5 minút "
   "(ochrana proti zopakovaniu), neznámy alebo vlastný `X-Node-Id` a operáciu, ktorej `source_node` nesedí "
   "s podpísaným uzlom. Kľúč sa po sieti neposiela a zmenené telo neprejde.")
 P("**Používateľské rozhranie** je bez prihlasovania (určené pre dôveryhodnú internú sieť). Proti CSRF chráni "
@@ -459,22 +459,27 @@ table(["Premenná", "Význam", "Príklad"], [
     ["`NODE_TOKEN`", "zdieľaný kľúč na podpis HMAC medziuzlových požiadaviek (zo súboru `.env`)", "nastaviť vlastné"],
     ["`SYNC_INTERVAL`", "interval workera v sekundách", "`2`"],
     ["`ANTI_ENTROPY_INTERVAL`", "ako často worker porovná manifest s peermi (s)", "`15`"],
+    ["`MAX_CLOCK_SKEW`", "povolený rozdiel hodín pri overení podpisu (±s)", "`300`"],
     ["`UI_PORT_BASE`, `LOGS_PORT`", "porty UI a Dozzle pre odkazy v rozhraní (uzol A = základ + 1)", "Compose `8000`, `9999`; VM `18000`, `19999`"],
 ], [3.2, 6.8, 6.0])
 P("Súbor `.env` sa vytvorí z `.env.example` a necommituje sa. V repozitári sú len vývojové predvolené hodnoty "
-  "(heslo DB `tickets`, záložný token `dev-token`), ktoré sa v ostrej prevádzke nahradia vlastnými cez `.env`.")
+  "(heslo DB `tickets`, záložný token `dev-token`), ktoré sa v ostrej prevádzke nahradia vlastnými cez `.env`. "
+  "`SYNC_INTERVAL`, `ANTI_ENTROPY_INTERVAL` a `MAX_CLOCK_SKEW` majú predvolené hodnoty v `app/config.py`; "
+  "zmeniť sa dajú v sekcii `environment` služby.")
 H2("5.2 Kontrola dostupnosti a obnova")
 bullets([
     "**api:** healthcheck volá `/health` (overí aj spojenie s DB), každých 5 s,",
     "**db:** `pg_isready`, každé 3 s; api a worker štartujú až po `service_healthy` databázy,",
     "**worker:** nemá HTTP, preto healthcheck kontroluje čerstvosť heartbeat súboru (< 30 s),",
     "`docker compose ps` ukazuje stav `(healthy)`; stavový panel `/status` ukazuje dostupnosť peerov,",
-    "obnova: `restart: unless-stopped` (Compose), `restart_policy: any` (Swarm). Worker beží s `init: true`, "
+    "obnova: `restart: unless-stopped` (Compose), `restart_policy: any` (Swarm). Compose kontajner reštartuje po páde "
+    "procesu; kontajner, ktorý beží, ale je `unhealthy`, nahradí až Swarm (na 3 VM). Worker beží s `init: true`, "
     "aby sa po signáli ukončil hneď.",
 ])
 H2("5.3 Logy, databázy, zastavenie a reset")
 table(["Úloha", "Príkaz / adresa"], [
-    ["Centralizované logy", "Dozzle http://localhost:9999 (na VM :19999); logy aplikácie a workera sú JSON na stdout"],
+    ["Centralizované logy", "Dozzle http://localhost:9999 (na VM :19999) zobrazuje stdout všetkých kontajnerov; worker píše JSON, api prístupový log uvicornu; "
+     "v Compose Docker logy rotuje (`max-size` 10 MB, 3 súbory)"],
     ["Logy jednej služby", "`docker compose logs -f node-a-worker`"],
     ["Prístup k databáze uzla", "`docker compose exec node-a-db psql -U tickets -d tickets`"],
     ["Čakajúce operácie", "`SELECT target_node, count(*) FROM outbox_delivery WHERE delivered_at IS NULL GROUP BY 1;`"],
@@ -533,7 +538,7 @@ bullets([
     "prípadne zmazať. Každá zmena zvýši verziu.",
     "**Cudzia požiadavka:** detail je len na čítanie, upravovať ju môže len uzol, ktorý ju vytvoril.",
     "**Stav uzlov:** záložka *Stav uzlov* ukazuje dostupnosť peerov, počty, čakajúce operácie, poslednú chybu a "
-    "zhodu `manifest_hash`. Tlačidlo *Synchronizovať teraz* spustí okamžitú synchronizáciu.",
+    "zhodu `manifest_hash`. Tlačidlo *Synchronizovať teraz* hneď odošle čakajúce operácie všetkým peerom.",
     "**Logy:** záložka *Logy (Dozzle)* otvorí logy všetkých kontajnerov.",
     "**Výpadok uzla:** v rozhraní sa uzol neodpája; slúži na to `scripts/partition.sh cut b` a `heal b` "
     "(na VM `deploy/partition-vm.sh`). Počas výpadku sa s uzlom B pracuje ďalej cez jeho vlastné UI na porte 8002.",
@@ -633,7 +638,9 @@ bullets([
     "konflikty sa nerozhodujú, ale vylučujú pravidlom vlastníka; cudzí záznam nemožno upraviť ani počas výpadku vlastníka,",
     "úplná replikácia bez shardingu – každý uzol drží všetky dáta,",
     "záznamy, ktoré sa stratili s databázou uzla skôr, než ich uzol odoslal, obnoviť nemožno (iný uzol ich nemá),",
-    "outbox a inbox sa nečistia (rastú s počtom operácií).",
+    "outbox a inbox sa nečistia (rastú s počtom operácií) a operácia, ktorú príjemca trvalo odmieta, sa opakuje bez limitu,",
+    "v Compose sa reštartuje len spadnutý kontajner, nie `unhealthy`; to robí až Swarm,",
+    "Dozzle logy len zobrazuje, neuchováva ich (po odstránení kontajnera zmiznú).",
 ])
 P("**Možnosti ďalšieho rozvoja:** efektívnejšia anti-entropy (Merkle strom namiesto celého manifestu), "
   "čistenie potvrdených operácií, TLS a kľúč per uzol, prihlasovanie používateľov a roly, slučovanie súbežných "

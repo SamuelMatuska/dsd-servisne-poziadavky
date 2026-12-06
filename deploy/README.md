@@ -41,7 +41,11 @@ Riadenie Swarmu (TCP 2377) beží ďalej, takže Swarm kontajnery uzla B neprepl
 pracuje lokálne (UI aj databáza), len sa nedostane k A a C. Pravidlo iptables ostáva na VM aj po reštarte
 kontajnerov (`docker service update --force dsd_node-b-db dsd_node-b-worker`), takže B ostáva odpojený.
 
-## Overené (2026-10-24)
+## Overené
+
+Posledný úplný beh 2026-12-06: `scripts/demo.sh --vm --recovery` 10/10 + oba doplnky PASS, obraz `dsd-app:1bd921b`,
+výstup v [docs/dokumentacia/demo-vm-vystup.txt](../docs/dokumentacia/demo-vm-vystup.txt). Staršie overenie (2026-10-24):
+
 
 - replikačné testy `NODE_A_URL=http://localhost:18001 NODE_B_URL=… NODE_C_URL=… pytest tests/test_replication.py -k 'not peer_down and not already_running and not restart'`
   (ostatné testy používajú lokálny Compose),

@@ -185,7 +185,8 @@ end_step
 # ================================================================ KROK 3
 step 3 "Odpojenie uzla B od siete" \
      "Odpojíme B od medziuzlovej siete. Jeho UI a databáza ostávajú, uzol len nevidí A a C."
-"${CUT[@]}" </dev/null >/dev/null 2>&1; CUT_ACTIVE=1
+CUT_ACTIVE=1   # nastaviť pred odpojením: Ctrl+C počas `cut` tiež spustí heal v trap
+"${CUT[@]}" </dev/null >/dev/null 2>&1
 check "B stále odpovedá lokálne (/health)" healthy b
 check "A vidí uzol B ako offline" wait_for 15 peer_b_offline
 end_step

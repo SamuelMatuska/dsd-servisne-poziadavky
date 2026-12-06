@@ -179,7 +179,7 @@ PASS checksum_errors je prázdne</span></pre>
   <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:22px;margin-top:26px;grid-auto-rows:200px">
     <div class="card"><h3>Health checks</h3><p>api <code>/health</code> (aj DB), db <code>pg_isready</code>, worker heartbeat súbor</p></div>
     <div class="card"><h3>Obnova</h3><p><code>restart: unless-stopped</code>, v Swarme <code>restart_policy: any</code>; api počká na zdravú DB</p></div>
-    <div class="card"><h3>Logy</h3><p>Dozzle zbiera JSON logy všetkých kontajnerov na jednom mieste</p></div>
+    <div class="card"><h3>Logy</h3><p>Dozzle zobrazuje logy všetkých kontajnerov na jednom mieste</p></div>
   </div>
   <div class="num">9</div>
 </section>
@@ -191,7 +191,7 @@ PASS checksum_errors je prázdne</span></pre>
     <div class="card" style="text-align:left"><div style="font-size:76px;font-weight:800;color:var(--a);line-height:1">10/10</div><p style="margin-top:10px">krokov jednotného testu lokálne (Compose)</p></div>
     <div class="card"><div style="font-size:76px;font-weight:800;color:var(--b);line-height:1">10/10</div><p style="margin-top:10px">krokov na 3 VM v Docker Swarme (aj s oboma doplnkami)</p></div>
     <div class="card"><div style="font-size:76px;font-weight:800;color:var(--c);line-height:1">120</div><p style="margin-top:10px">automatických testov, všetky prechádzajú</p></div>
-    <div class="card"><div style="font-size:76px;font-weight:800;color:var(--ink);line-height:1">≤5 s</div><p style="margin-top:10px">replikácia aj dorovnanie po výpadku (Compose aj 3 VM)</p></div>
+    <div class="card"><div style="font-size:76px;font-weight:800;color:var(--ink);line-height:1">≤5 s</div><p style="margin-top:10px">replikácia a dorovnanie (Compose aj 3 VM)</p></div>
   </div>
   <p class="lead" style="margin-top:34px">Testy pokrývajú replikáciu, idempotenciu, nesprávne poradie, tombstone, pravidlo vlastníka (403), podpis HMAC (401), CSRF (403), anti-entropy, zlý checksum, bezpečné zlyhanie sync (503) a reštart databázy. Navyše v deme: pád api a workera (kontajner sa sám obnoví) a zmazaná databáza uzla (doplní sa sama).</p>
   <div class="num">10</div>
