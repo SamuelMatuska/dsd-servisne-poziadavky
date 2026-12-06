@@ -68,7 +68,7 @@ def para(style=None):
     return p
 
 
-INLINE = re.compile(r"(\*\*[^*]+\*\*|`[^`]+`)")
+INLINE = re.compile(r"(\*\*[^*]+\*\*|\*[^*\s][^*]*\*|`[^`]+`)")
 
 
 def rich(p, text):
@@ -78,6 +78,8 @@ def rich(p, text):
             continue
         if part.startswith("**"):
             p.add_run(part[2:-2]).bold = True
+        elif part.startswith("*") and part.endswith("*") and len(part) > 2:
+            p.add_run(part[1:-1]).italic = True
         elif part.startswith("`"):
             r = p.add_run(part[1:-1])
             r.font.name = "Consolas"
@@ -230,8 +232,7 @@ def page_break():
 
 
 # ------------------------------------------------------------------ obsah dokumentu
-page_break()
-toc()
+toc()  # šablóna už za titulnou stranou zalamuje stranu
 
 # 1 ---------------------------------------------------------------
 H1("1. Variant zadania", page_break=True)
