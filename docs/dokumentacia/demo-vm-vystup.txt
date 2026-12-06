@@ -1,4 +1,5 @@
-Spustené: 2026-12-06 20:20:55
+Spustené: 2026-12-06 22:43:55
+
 
 ━━ Krok 1/10 – Spustenie uzlov A, B, C
    Tri uzly (api + worker + databáza s vlastným volume) z jedného obrazu; líšia sa len NODE_ID a PEERS.
@@ -12,26 +13,26 @@ Spustené: 2026-12-06 20:20:55
      zg3kfihotvpdxh0z2vormc460     lima-dsd-b   Ready     Active                          29.9.2
      jsv1s056sxbs1z7uway2ez9mm     lima-dsd-c   Ready     Active                          29.9.2
    docker stack ps dsd (bežiace úlohy a hostitelia):
-     dsd_dozzle.jsv1s056sxbs1z7uway2ez9mm lima-dsd-c Running about a minute ago
-     dsd_dozzle.ql3odos5n6025h1ftt56wcldc lima-dsd-a Running about a minute ago
-     dsd_dozzle.zg3kfihotvpdxh0z2vormc460 lima-dsd-b Running about a minute ago
-     dsd_node-a-api.1 lima-dsd-a Running 10 seconds ago
-     dsd_node-a-db.1 lima-dsd-a Running 20 seconds ago
-     dsd_node-a-worker.1 lima-dsd-a Running 14 seconds ago
-     dsd_node-b-api.1 lima-dsd-b Running 14 seconds ago
-     dsd_node-b-db.1 lima-dsd-b Running 20 seconds ago
-     dsd_node-b-worker.1 lima-dsd-b Running 17 seconds ago
-     dsd_node-c-api.1 lima-dsd-c Running 16 seconds ago
-     dsd_node-c-db.1 lima-dsd-c Running 24 seconds ago
-     dsd_node-c-worker.1 lima-dsd-c Running 16 seconds ago
+     dsd_dozzle.jsv1s056sxbs1z7uway2ez9mm lima-dsd-c Running 12 minutes ago
+     dsd_dozzle.ql3odos5n6025h1ftt56wcldc lima-dsd-a Running 13 minutes ago
+     dsd_dozzle.zg3kfihotvpdxh0z2vormc460 lima-dsd-b Running 13 minutes ago
+     dsd_node-a-api.1 lima-dsd-a Running 21 seconds ago
+     dsd_node-a-db.1 lima-dsd-a Running 13 minutes ago
+     dsd_node-a-worker.1 lima-dsd-a Running 24 seconds ago
+     dsd_node-b-api.1 lima-dsd-b Running 16 seconds ago
+     dsd_node-b-db.1 lima-dsd-b Running 4 minutes ago
+     dsd_node-b-worker.1 lima-dsd-b Running 18 seconds ago
+     dsd_node-c-api.1 lima-dsd-c Running 24 seconds ago
+     dsd_node-c-db.1 lima-dsd-c Running 12 minutes ago
+     dsd_node-c-worker.1 lima-dsd-c Running 23 seconds ago
    PASS api uzlov A, B, C beží na 3 rôznych hostiteľoch (zistené 3)
-   obraz: dsd-app:8287b6b
+   obraz: dsd-app:1bd921b
    UI: A http://localhost:18001   B http://localhost:18002   C http://localhost:18003   stavový panel: http://localhost:18001/status   logy (Dozzle): http://localhost:19999
    => krok PASS
 
 ━━ Krok 2/10 – Vytvorenie záznamu na A a overenie replikácie na B a C
    Zápis ide len do lokálnej DB uzla A + outboxu; worker ho do ~2 s doručí ostatným.
-   vytvorené na A: T1 a04d6a4d-e5ed-4db4-9bba-6595d431fc40, T0 dc7ec0a8-d041-4e3d-b5c8-ddc63bf73dc6 (T0 zmažeme v kroku 4)
+   vytvorené na A: T1 0e2dd9cf-1428-468c-ba77-48f3a5694daa, T0 9246ce09-a3a1-4ac0-98de-ed67b1b4ec89 (T0 zmažeme v kroku 4)
    PASS T1 je na B (verzia 1)
    PASS T1 je na C (verzia 1)
    PASS T0 je na B (verzia 1)
@@ -47,13 +48,13 @@ Spustené: 2026-12-06 20:20:55
 
 ━━ Krok 4/10 – Rozdielne údaje na A aj B počas výpadku
    A: nový záznam, úprava T1 (v2) a zmazanie T0. B: vlastný nový záznam a pokus upraviť cudzí T1 (403). Každý uzol pracuje len s lokálnou DB.
-   PASS A: úprava záznamu a04d6a4d-e5ed-4db4-9bba-6595d431fc40 -> verzia 2 (HTTP 200)
-   PASS A: zmazanie dc7ec0a8-d041-4e3d-b5c8-ddc63bf73dc6 -> tombstone, verzia 2 (HTTP 200)
-   PASS A už dc7ec0a8-d041-4e3d-b5c8-ddc63bf73dc6 nevracia (404)
-   B: PUT cudzieho záznamu a04d6a4d-e5ed-4db4-9bba-6595d431fc40 (vlastník A) -> HTTP 403: Požiadavku môže meniť len uzol, ktorý ju vytvoril (nie B)
+   PASS A: úprava záznamu 0e2dd9cf-1428-468c-ba77-48f3a5694daa -> verzia 2 (HTTP 200)
+   PASS A: zmazanie 9246ce09-a3a1-4ac0-98de-ed67b1b4ec89 -> tombstone, verzia 2 (HTTP 200)
+   PASS A už 9246ce09-a3a1-4ac0-98de-ed67b1b4ec89 nevracia (404)
+   B: PUT cudzieho záznamu 0e2dd9cf-1428-468c-ba77-48f3a5694daa (vlastník A) -> HTTP 403: Požiadavku môže meniť len uzol, ktorý ju vytvoril (nie B)
    PASS pravidlo vlastníka: B nesmie meniť záznam uzla A (403)
-   PASS B stále vidí dc7ec0a8-d041-4e3d-b5c8-ddc63bf73dc6 v1 (zmazanie k nemu ešte nedorazilo)
-   A vytvoril cd8f3f74-4b9e-4a15-8b6a-14dad8f7e867, B vytvoril e013eb9e-60a0-496b-8760-3bf6f1c39c2d
+   PASS B stále vidí 9246ce09-a3a1-4ac0-98de-ed67b1b4ec89 v1 (zmazanie k nemu ešte nedorazilo)
+   A vytvoril f19fa103-7c1a-473c-8fe3-755cd1a51164, B vytvoril 07a48143-31a6-4ec9-8df0-2aebfea922c8
    PASS B ukladá lokálne: vidí svoj záznam
    PASS A zatiaľ nevidí záznam z B (nie je spojenie)
    PASS B zatiaľ nevidí nový záznam z A
@@ -75,7 +76,7 @@ Spustené: 2026-12-06 20:20:55
    PASS B: GET /api/tickets hneď po reštarte DB -> 200 (HTTP 200)
    PASS čakajúce operácie B sú rovnaké pred (2) a po (2) reštarte
    PASS B je po reštarte stále odpojený (A ho vidí offline)
-   PASS B drží záznam e013eb9e-60a0-496b-8760-3bf6f1c39c2d aj po reštarte
+   PASS B drží záznam 07a48143-31a6-4ec9-8df0-2aebfea922c8 aj po reštarte
    => krok PASS
 
 ━━ Krok 6/10 – Obnovenie spojenia
@@ -87,15 +88,15 @@ Spustené: 2026-12-06 20:20:55
 ━━ Krok 7/10 – Doplnenie všetkých chýbajúcich operácií
    Worker po obnovení sám doručí čakajúce operácie (opakuje s oneskorením max. 10 s). Čakáme na zhodu manifestov.
    PASS manifest_hash je rovnaký na A, B aj C
-   zhoda po ~9 s
-   PASS B má záznam cd8f3f74-4b9e-4a15-8b6a-14dad8f7e867 z A (v1)
-   PASS B má upravený a04d6a4d-e5ed-4db4-9bba-6595d431fc40 (v2)
-   PASS A má záznam e013eb9e-60a0-496b-8760-3bf6f1c39c2d z B (v1)
-   PASS C má záznam e013eb9e-60a0-496b-8760-3bf6f1c39c2d z B (v1)
-   PASS C má upravený a04d6a4d-e5ed-4db4-9bba-6595d431fc40 (v2)
-   PASS uzol A: dc7ec0a8-d041-4e3d-b5c8-ddc63bf73dc6 je zmazaný (GET -> 404) a v manifeste je tombstone, verzia 2
-   PASS uzol B: dc7ec0a8-d041-4e3d-b5c8-ddc63bf73dc6 je zmazaný (GET -> 404) a v manifeste je tombstone, verzia 2
-   PASS uzol C: dc7ec0a8-d041-4e3d-b5c8-ddc63bf73dc6 je zmazaný (GET -> 404) a v manifeste je tombstone, verzia 2
+   zhoda po ~3 s
+   PASS B má záznam f19fa103-7c1a-473c-8fe3-755cd1a51164 z A (v1)
+   PASS B má upravený 0e2dd9cf-1428-468c-ba77-48f3a5694daa (v2)
+   PASS A má záznam 07a48143-31a6-4ec9-8df0-2aebfea922c8 z B (v1)
+   PASS C má záznam 07a48143-31a6-4ec9-8df0-2aebfea922c8 z B (v1)
+   PASS C má upravený 0e2dd9cf-1428-468c-ba77-48f3a5694daa (v2)
+   PASS uzol A: 9246ce09-a3a1-4ac0-98de-ed67b1b4ec89 je zmazaný (GET -> 404) a v manifeste je tombstone, verzia 2
+   PASS uzol B: 9246ce09-a3a1-4ac0-98de-ed67b1b4ec89 je zmazaný (GET -> 404) a v manifeste je tombstone, verzia 2
+   PASS uzol C: 9246ce09-a3a1-4ac0-98de-ed67b1b4ec89 je zmazaný (GET -> 404) a v manifeste je tombstone, verzia 2
    PASS outbox všetkých uzlov je prázdny (všetko potvrdené)
    => krok PASS
 
@@ -111,29 +112,29 @@ Spustené: 2026-12-06 20:20:55
    PASS kolo 2, uzol C: sync HTTP 200 (poslané 0, potvrdené 0)
    PASS A poslal operácie znova a peeri ich potvrdili (10 z 10)
    PASS outbox A je znova prázdny
-   PASS inbox B/C sa nezväčšil (duplicity ignorované): 68/69 -> 68/69
+   PASS inbox B/C sa nezväčšil (duplicity ignorované): 78/81 -> 78/81
    PASS počty záznamov a hashe sa nezmenili
    PASS uzol A: každé ID je v manifeste práve raz
    PASS uzol B: každé ID je v manifeste práve raz
    PASS uzol C: každé ID je v manifeste práve raz
-   PASS zmazaný dc7ec0a8-d041-4e3d-b5c8-ddc63bf73dc6 sa opakovaným doručením neobnovil
+   PASS zmazaný 9246ce09-a3a1-4ac0-98de-ed67b1b4ec89 sa opakovaným doručením neobnovil
    => krok PASS
 
 ━━ Krok 9/10 – Porovnanie manifestov, počtov, ID, verzií a kontrolných súčtov
    Manifest = zoznam (ID, pôvod, verzia, tombstone, checksum) + manifest_hash. Zhodné uzly majú zhodný hash.
 
    uzol      spolu aktívne  zmazané   manifest_hash
-   A            47       35        12   453a2049772b
-   B            47       35        12   453a2049772b
-   C            47       35        12   453a2049772b
+   A            55       41        14   e56fc1dabbfc
+   B            55       41        14   e56fc1dabbfc
+   C            55       41        14   e56fc1dabbfc
 
    ID                                     pôvod A      B      C      checksum
-   dc7ec0a8-d041-4e3d-b5c8-ddc63bf73dc6   A      v2 T   v2 T   v2 T   zhodný
-   a04d6a4d-e5ed-4db4-9bba-6595d431fc40   A      v2     v2     v2     zhodný
-   cd8f3f74-4b9e-4a15-8b6a-14dad8f7e867   A      v1     v1     v1     zhodný
-   e013eb9e-60a0-496b-8760-3bf6f1c39c2d   B      v1     v1     v1     zhodný
-   (zobrazené len záznamy tohto behu; všetkých 47 záznamov je zahrnutých v hashi)
-   PASS manifest_hash A = B = C (453a2049772b)
+   9246ce09-a3a1-4ac0-98de-ed67b1b4ec89   A      v2 T   v2 T   v2 T   zhodný
+   0e2dd9cf-1428-468c-ba77-48f3a5694daa   A      v2     v2     v2     zhodný
+   f19fa103-7c1a-473c-8fe3-755cd1a51164   A      v1     v1     v1     zhodný
+   07a48143-31a6-4ec9-8df0-2aebfea922c8   B      v1     v1     v1     zhodný
+   (zobrazené len záznamy tohto behu; všetkých 55 záznamov je zahrnutých v hashi)
+   PASS manifest_hash A = B = C (e56fc1dabbfc)
    PASS uzol A: prepočítané checksumy zodpovedajú uloženým (checksum_errors je prázdne)
    PASS uzol B: prepočítané checksumy zodpovedajú uloženým (checksum_errors je prázdne)
    PASS uzol C: prepočítané checksumy zodpovedajú uloženým (checksum_errors je prázdne)
@@ -144,9 +145,9 @@ Spustené: 2026-12-06 20:20:55
    reštart: docker service update --force dsd_node-b-{db,api,worker}
    PASS reštart uzla B prebehol
    PASS B je po reštarte znova zdravý
-   hash B pred reštartom 453a2049772b, po reštarte 453a2049772b
+   hash B pred reštartom e56fc1dabbfc, po reštarte e56fc1dabbfc
    PASS manifest_hash B sa po reštarte nezmenil
-   PASS záznam e013eb9e-60a0-496b-8760-3bf6f1c39c2d vytvorený počas výpadku na B stále existuje
+   PASS záznam 07a48143-31a6-4ec9-8df0-2aebfea922c8 vytvorený počas výpadku na B stále existuje
    PASS A, B aj C majú stále rovnaký hash
    => krok PASS
 
@@ -158,6 +159,20 @@ Spustené: 2026-12-06 20:20:55
    PASS node-b-worker: kontajner sa sám obnovil
    PASS B je po obnove znova zdravý
    PASS A, B aj C majú stále rovnaký hash
+   => krok PASS
+
+━━ Doplnok – uzol B s úplne novou databázou (anti-entropy, mimo 10 povinných krokov)
+   zmažeme databázu a volume uzla B, reštartujeme jeho api a worker (vytvoria schému) a čakáme, kým sa B doplní z A a C
+   záznamov v manifeste A pred zmazaním: 55
+   PASS databáza uzla B zmazaná (vrátane volume) a znova vytvorená
+   PASS databáza uzla B beží
+   PASS databáza uzla B je prázdna (tabuľka tickets neexistuje)
+   PASS api a worker uzla B reštartované (vytvoria schému)
+   PASS B je znova zdravý
+   PASS manifest_hash A = B = C (B sa doplnil sám)
+   zhoda po ~0 s od zdravého B
+   PASS B má rovnaký počet záznamov ako A (55 z 55)
+   PASS uzol B: prepočítané checksumy zodpovedajú uloženým (checksum_errors je prázdne)
    => krok PASS
 
 VÝSLEDOK: všetkých 10 krokov PASS

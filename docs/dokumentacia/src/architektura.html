@@ -32,21 +32,21 @@
 <div class="user">Používateľ / prehliadač</div>
 
 <div class="node" style="left:40px"><h2>Uzol A &nbsp;<span style="font-weight:400;font-size:17px">NODE_ID=A</span></h2>
-  <div class="box" style="top:70px">api <small>FastAPI · UI · /internal/replicate</small></div>
-  <div class="box" style="top:160px">worker <small>posiela outbox peerom (každé 2 s)</small></div>
+  <div class="box" style="top:70px">api <small>FastAPI · UI · /internal/* · /metrics</small></div>
+  <div class="box" style="top:160px">worker <small>outbox peerom (2 s) · anti-entropy (15 s)</small></div>
   <div class="box db" style="top:250px">db_a <small>PostgreSQL 16 · vlastný volume</small></div>
   <div class="net">interná sieť net_a (db je len tu)</div></div>
 <div class="node" style="left:510px"><h2>Uzol B &nbsp;<span style="font-weight:400;font-size:17px">NODE_ID=B</span></h2>
-  <div class="box" style="top:70px">api <small>FastAPI · UI · /internal/replicate</small></div>
-  <div class="box" style="top:160px">worker <small>posiela outbox peerom (každé 2 s)</small></div>
+  <div class="box" style="top:70px">api <small>FastAPI · UI · /internal/* · /metrics</small></div>
+  <div class="box" style="top:160px">worker <small>outbox peerom (2 s) · anti-entropy (15 s)</small></div>
   <div class="box db" style="top:250px">db_b <small>PostgreSQL 16 · vlastný volume</small></div>
   <div class="net">interná sieť net_b (db je len tu)</div></div>
 <div class="node" style="left:980px"><h2>Uzol C &nbsp;<span style="font-weight:400;font-size:17px">NODE_ID=C</span></h2>
-  <div class="box" style="top:70px">api <small>FastAPI · UI · /internal/replicate</small></div>
-  <div class="box" style="top:160px">worker <small>posiela outbox peerom (každé 2 s)</small></div>
+  <div class="box" style="top:70px">api <small>FastAPI · UI · /internal/* · /metrics</small></div>
+  <div class="box" style="top:160px">worker <small>outbox peerom (2 s) · anti-entropy (15 s)</small></div>
   <div class="box db" style="top:250px">db_c <small>PostgreSQL 16 · vlastný volume</small></div>
   <div class="net">interná sieť net_c (db je len tu)</div></div>
 
-<div class="cluster">sieť cluster: worker → POST /internal/replicate (X-Node-Token) · Compose = bridge, 3 VM = Swarm overlay (VXLAN)</div>
+<div class="cluster">sieť cluster: worker → /internal/replicate, /internal/records (HMAC) · Compose = bridge, 3 VM = overlay (VXLAN)</div>
 <div class="dozzle">Dozzle: centralizované logy všetkých kontajnerov</div>
 </div></body></html>

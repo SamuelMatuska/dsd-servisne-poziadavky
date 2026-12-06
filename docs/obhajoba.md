@@ -79,7 +79,7 @@ záznam, jeho verzia a checksum. Checksum v manifeste sa prepočítava z polí z
 Povieme: „Reštartujeme api, worker aj databázu uzla B. Dáta ležia vo volume, po štarte je hash rovnaký a záznam
 vytvorený počas výpadku tam je.“ (Na VM: `docker service update --force`.)
 Ak sa spýtajú, či dáta prežijú aj **nový** kontajner (nielen reštart toho istého): `docker compose up -d --force-recreate node-b-db node-b-api node-b-worker` a potom porovnať `manifest_hash` na `/status`.
-Prázdnu alebo stratenú DB uzla systém sám nedoplní (nemáme anti-entropy). Zadaný scenár je výpadok spojenia a outbox drží operácie aj počas dlhého výpadku.
+Ak sa spýtajú na **stratu celej databázy uzla**: ukážeme doplnok `scripts/demo.sh --resync` (lokálne alebo s `--vm`). Zmaže DB uzla B aj s volume, B sa spustí prázdny a worker ho cez anti-entropy (porovnanie manifestov, `POST /internal/records`) sám doplní; v logu workera B je `{"event": "anti_entropy", "peer": "A", "pulled": N}`.
 
 **Obnova kontajnera po páde** (voliteľne, mimo 10 krokov: `scripts/demo.sh --recovery`)
 Ukážeme: `docker compose exec node-b-api python -c "import os,signal; os.kill(1, signal.SIGTERM)"` a potom
@@ -156,13 +156,22 @@ pred zápisom, dávka sa pošle znova a inbox ju ignoruje. Kontajner sa sám re�
 **9. Ako overíte integritu?**
 Každý záznam má `checksum` (SHA-256 z kanonického JSON polí) a príjemca ho pred uložením prepočíta; nesedí = operáciu
 odmietne (aj ak nesúhlasí pôvod: `source_node` musí byť `origin_node` záznamu a pôvod už uloženého záznamu sa nesmie meniť;
-je to kontrola konzistencie, nie autentifikácia, lebo token je zdieľaný). Uzol ďalej vie vypísať manifest (ID, verzia,
+a `source_node` musí byť uzol, ktorý požiadavku podpísal). Uzol ďalej vie vypísať manifest (ID, verzia,
 tombstone, checksum zoradené podľa ID) a z neho `manifest_hash`. Checksum v manifeste sa **prepočíta** z polí záznamu,
 nie z uloženého stĺpca.
 *Čo ak niekto zmení `title` priamo v databáze?* Uložený checksum už nesedí s prepočítaným, takže ID záznamu sa objaví
 v `checksum_errors` (stavový panel ukáže počet červeno) a `manifest_hash` takého uzla sa líši od ostatných. Uzol sa tým
 nevylieči (nevie, ktorá verzia je správna), ale poškodenie sa neprehliadne.
 Rovnaký hash na všetkých uzloch znamená rovnaké dáta.
+
+**13. Ako sa uzly navzájom overujú?**
+Každá medziuzlová požiadavka (`/internal/replicate`, `/internal/records`) je podpísaná HMAC-SHA256 zdieľaným kľúčom `NODE_TOKEN` nad `X-Node-Id`, `X-Timestamp` a surovým telom. Príjemca podpis overí v konštantnom čase, odmietne starší ako 5 minút (ochrana proti zopakovaniu) a neznámy alebo vlastný `X-Node-Id`. Samotný kľúč po sieti nejde, zmenené telo = 401.
+
+**14. Čo keď uzol príde o celú databázu?**
+Outbox doručí len operácie, ktoré ešte nečakajú na potvrdenie, takže prázdny uzol by bez ďalšieho mechanizmu dostal len nové zmeny. Preto máme **anti-entropy**: worker pri štarte a každých 15 s porovná `manifest_hash` s peermi a pri rozdiele stiahne záznamy, ktoré mu chýbajú alebo má staršie (platia rovnaké pravidlá: checksum, pôvod, vyššia verzia). Ukážka: `scripts/demo.sh --resync`.
+
+**15. Monitoring?**
+Stavový panel `/status`, `GET /api/status`, healthchecky, Dozzle (logy všetkých kontajnerov) a `GET /metrics` vo formáte Prometheus (počty záznamov, čakajúce operácie per peer, inbox, outbox, chyby checksumu).
 
 **10. Prečo vlastná DB pre každý uzol?**
 Je to distribuovaný systém: uzol musí fungovať, keď nevidí ostatných, a nesmie mať spoločný bod zlyhania. Spoločná
@@ -181,18 +190,20 @@ a `restart` politika kontajner obnoví po páde.
 
 ## Známe obmedzenia (povieme ich sami a úprimne)
 
-- **Bez prihlasovania používateľov a bez CSRF ochrany** – je to školský projekt a zadanie to nevyžaduje. Rozhranie je
-  určené pre dôveryhodnú sieť.
-- **Zdieľaný token uzlov** (`NODE_TOKEN`, predvolene `dev-token`) – uzly sa overujú jedným tajomstvom; v ostrej prevádzke by
-  sme použili TLS a samostatný kľúč pre každý uzol.
+- **Bez prihlasovania používateľov** – zadanie to nevyžaduje, rozhranie je určené pre dôveryhodnú sieť. Proti CSRF chráni
+  kontrola `Origin`/`Referer` pri POST formulároch (cudzí pôvod = 403) a bezpečnostné hlavičky (`X-Frame-Options`, `nosniff`).
+- **Jeden zdieľaný kľúč uzlov** (`NODE_TOKEN`, predvolene `dev-token`) – požiadavky sú podpísané HMAC s časovým oknom, ale
+  kľúč majú všetky uzly spoločný a prevádzka nie je šifrovaná; v ostrej prevádzke by sme pridali TLS a kľúč pre každý uzol.
 - **Dozzle bez prihlásenia** – každý, kto sa dostane na jeho port, vidí logy a cez Docker socket (len na čítanie) aj zoznam
   kontajnerov. V Compose je port 9999 viazaný len na `127.0.0.1` (dostupný len z tohto počítača); v Swarme je 19999
   publikovaný na VM, takže je dostupný z jej siete.
 - **Pravidlo vlastníka namiesto riešenia konfliktov** – záznam mení len uzol, kde vznikol. Súbežná úprava toho istého
   záznamu na dvoch uzloch preto nie je možná (druhý uzol dostane 403), ale ani nie je riešená (napr. slučovaním zmien).
 - **Úplná replikácia** – každý uzol drží všetky záznamy, bez shardingu; veľké objemy dát by to neznášali.
-- **Uzol so stratenou databázou sa znova nenaplní** – chýba anti-entropy / plný resync (porovnanie manifestov a dotiahnutie
-  chýbajúcich záznamov); replikácia posiela len nové operácie z outboxu, takže prázdny uzol by neskôr dostal len nové zmeny.
+- **Uzol sa nedoplní z ostatných, kým je odpojený** – anti-entropy potrebuje spojenie; záznamy, ktoré vznikli len na uzle
+  a stratili sa s jeho DB skôr, než ich poslal, sa obnoviť nedajú (žiadny iný uzol ich nemá).
+- **`docker kill` v Compose kontajner neobnoví** – Docker ho berie ako ručné zastavenie (overené aj s `restart: always`).
+  Obnovu po páde ukazujeme cez `kill` PID 1 zvnútra (`--recovery`); vo Swarme `docker kill` stačí.
 - **Outbox a inbox rastú** – potvrdené operácie sa nečistia (žiadna archivácia ani mazanie starých riadkov).
 - **Výpadok uzla je simulovaný** (odpojenie siete, firewall); nerobili sme testy napr. pádu hostiteľa.
 

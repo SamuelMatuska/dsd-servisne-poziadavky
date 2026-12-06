@@ -118,7 +118,7 @@
     <span class="card" style="padding:10px 16px">lokálna práca na A aj B</span><span style="align-self:center">→</span>
     <span class="card" style="padding:10px 16px">sync bezpečne zlyhá</span><span style="align-self:center">→</span>
     <span class="card" style="padding:10px 16px">pripojenie</span><span style="align-self:center">→</span>
-    <span class="card" style="padding:10px 16px">zhoda za ~4 s (Compose)</span>
+    <span class="card" style="padding:10px 16px">zhoda za ~5 s (Compose)</span>
   </div>
   <div class="num">6</div>
 </section>
@@ -137,14 +137,36 @@
     </div>
     <pre style="margin:0;background:var(--night);color:#dfe7f3;border-radius:16px;padding:26px 28px;font-family:var(--mono);font-size:18px;line-height:1.75"><span style="color:#8fa0b8">$ scripts/demo.sh   # krok 9</span>
 uzol  spolu  aktívne  zmazané  hash
-<span style="color:#7aa7ff">A</span>     271    225      46       18fef276e8fb
-<span style="color:#ffa565">B</span>     271    225      46       18fef276e8fb
-<span style="color:#5fd68a">C</span>     271    225      46       18fef276e8fb
+<span style="color:#7aa7ff">A</span>     758    624     134       c3c046b2bbc3
+<span style="color:#ffa565">B</span>     758    624     134       c3c046b2bbc3
+<span style="color:#5fd68a">C</span>     758    624     134       c3c046b2bbc3
 
 <span style="color:#5fd68a">PASS manifest_hash A = B = C
 PASS checksum_errors je prázdne</span></pre>
   </div>
   <div class="num">7</div>
+</section>
+
+<!-- 8 anti-entropy a bezpečnosť -->
+<section class="s">
+  <h2>Strata databázy aj podvrhnutý uzol</h2>
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:30px">
+    <div class="card"><h3>Anti-entropy: prázdny uzol sa doplní sám</h3>
+      <ul class="b" style="font-size:21px">
+        <li>worker každých 15 s porovná <code>manifest_hash</code> s peermi</li>
+        <li>pri rozdiele stiahne chýbajúce a staršie záznamy cez <code>/internal/records</code></li>
+        <li>rovnaké pravidlá: checksum, nemenný pôvod, len vyššia verzia</li>
+        <li><code>demo.sh --resync</code>: DB uzla B zmazaná aj s volume, B sa sám doplní, hash A = B = C</li>
+      </ul></div>
+    <div class="card" style="background:#eef4ff"><h3>Bezpečnosť a monitoring</h3>
+      <ul class="b" style="font-size:21px">
+        <li>podpis HMAC-SHA256 nad <code>X-Node-Id</code>, časom a telom; kľúč nejde po sieti</li>
+        <li>okno ±300 s proti zopakovaniu, cudzí alebo vlastný uzol = 401</li>
+        <li>CSRF: POST s cudzím <code>Origin</code> = 403; hlavičky <code>X-Frame-Options</code>, <code>nosniff</code></li>
+        <li><code>GET /metrics</code> pre Prometheus: záznamy, čakajúce operácie, inbox, outbox</li>
+      </ul></div>
+  </div>
+  <div class="num">8</div>
 </section>
 
 <!-- 8 nasadenie -->
@@ -159,7 +181,7 @@ PASS checksum_errors je prázdne</span></pre>
     <div class="card"><h3>Obnova</h3><p><code>restart: unless-stopped</code>, v Swarme <code>restart_policy: any</code>; api počká na zdravú DB</p></div>
     <div class="card"><h3>Logy</h3><p>Dozzle zbiera JSON logy všetkých kontajnerov na jednom mieste</p></div>
   </div>
-  <div class="num">8</div>
+  <div class="num">9</div>
 </section>
 
 <!-- 9 výsledky -->
@@ -167,12 +189,12 @@ PASS checksum_errors je prázdne</span></pre>
   <h2>Výsledky overenia</h2>
   <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:22px;margin-top:20px;grid-auto-rows:230px">
     <div class="card" style="text-align:left"><div style="font-size:76px;font-weight:800;color:var(--a);line-height:1">10/10</div><p style="margin-top:10px">krokov jednotného testu lokálne (Compose)</p></div>
-    <div class="card"><div style="font-size:76px;font-weight:800;color:var(--b);line-height:1">10/10</div><p style="margin-top:10px">krokov na 3 VM v Docker Swarme</p></div>
-    <div class="card"><div style="font-size:76px;font-weight:800;color:var(--c);line-height:1">60</div><p style="margin-top:10px">automatických testov, všetky prechádzajú</p></div>
-    <div class="card"><div style="font-size:76px;font-weight:800;color:var(--ink);line-height:1">~4 s</div><p style="margin-top:10px">replikácia aj dorovnanie po výpadku (Compose); na 3 VM ~1 s a ~9 s</p></div>
+    <div class="card"><div style="font-size:76px;font-weight:800;color:var(--b);line-height:1">10/10</div><p style="margin-top:10px">krokov na 3 VM v Docker Swarme (aj s oboma doplnkami)</p></div>
+    <div class="card"><div style="font-size:76px;font-weight:800;color:var(--c);line-height:1">120</div><p style="margin-top:10px">automatických testov, všetky prechádzajú</p></div>
+    <div class="card"><div style="font-size:76px;font-weight:800;color:var(--ink);line-height:1">≤5 s</div><p style="margin-top:10px">replikácia aj dorovnanie po výpadku (Compose aj 3 VM)</p></div>
   </div>
-  <p class="lead" style="margin-top:34px">Testy pokrývajú replikáciu, idempotenciu, nesprávne poradie, tombstone, pravidlo vlastníka (403), zlý token (401), zlý checksum, bezpečné zlyhanie sync (503) a reštart databázy. Navyše: pád procesu api a workera, kontajner sa sám obnoví.</p>
-  <div class="num">9</div>
+  <p class="lead" style="margin-top:34px">Testy pokrývajú replikáciu, idempotenciu, nesprávne poradie, tombstone, pravidlo vlastníka (403), podpis HMAC (401), CSRF (403), anti-entropy, zlý checksum, bezpečné zlyhanie sync (503) a reštart databázy. Navyše v deme: pád api a workera (kontajner sa sám obnoví) a zmazaná databáza uzla (doplní sa sama).</p>
+  <div class="num">10</div>
 </section>
 
 <!-- 10 demo -->
@@ -194,7 +216,7 @@ PASS checksum_errors je prázdne</span></pre>
   <div style="position:absolute;left:72px;bottom:48px;display:flex;gap:16px;font-size:19px;color:#b8c3d4">
     <span><code>:18001/status</code> panel</span><span>·</span><span><code>:19999</code> logy</span><span>·</span><span>na 1 počítači porty 8001–8003, 9999</span>
   </div>
-  <div class="num">10</div>
+  <div class="num">11</div>
 </section>
 
 <!-- 11 obmedzenia -->
@@ -203,23 +225,23 @@ PASS checksum_errors je prázdne</span></pre>
   <div style="display:grid;grid-template-columns:1fr 1fr;gap:30px">
     <div class="card"><h3>Vedome zjednodušené</h3>
       <ul class="b" style="font-size:21px">
-        <li>bez prihlasovania používateľov a CSRF</li>
-        <li>jeden zdieľaný token uzlov, bez TLS</li>
+        <li>bez prihlasovania používateľov (CSRF chráni kontrola Origin)</li>
+        <li>jeden zdieľaný kľúč na podpis HMAC, bez TLS</li>
         <li>konflikty vylúčené pravidlom vlastníka, nie riešené</li>
         <li>úplná replikácia, bez shardingu</li>
-        <li>prázdny uzol sa sám znova nenaplní</li>
+        <li>anti-entropy posiela celý manifest (nie Merkle strom)</li>
         <li>outbox a inbox sa nečistia</li>
       </ul></div>
     <div class="card" style="background:#eef4ff"><h3>Ďalší krok</h3>
       <ul class="b" style="font-size:21px">
-        <li>anti-entropy: porovnať manifesty a dotiahnuť chýbajúce záznamy</li>
+        <li>Merkle strom namiesto celého manifestu</li>
         <li>čistenie potvrdených operácií</li>
         <li>TLS a samostatný kľúč pre každý uzol</li>
         <li>slučovanie zmien pole po poli alebo CRDT</li>
-        <li>metriky (Prometheus, Grafana)</li>
+        <li>Grafana nad <code>/metrics</code>, alerty</li>
       </ul></div>
   </div>
-  <div class="num">11</div>
+  <div class="num">12</div>
 </section>
 
 <!-- 12 záver -->

@@ -90,17 +90,18 @@ Kód: [app/tickets.py](app/tickets.py) (zápis), [app/replication.py](app/replic
    peera. Buď sa uloží všetko, alebo nič, takže operácia sa nestratí.
 2. **Pravidlo vlastníka**: meniť alebo mazať záznam smie len uzol, kde vznikol (`origin_node`), inak HTTP 403. Vytvárať
    môže ktorýkoľvek uzol aj počas výpadku. Preto nevznikajú konflikty súbežných úprav.
-3. **Odoslanie**: worker každé 2 s pošle peerom nedoručené operácie podľa `seq` (dávky po 100) s hlavičkou `X-Node-Token`.
+3. **Odoslanie**: worker každé 2 s pošle peerom nedoručené operácie podľa `seq` (dávky po 100). Požiadavka je **podpísaná HMAC-SHA256** kľúčom `NODE_TOKEN` (hlavičky `X-Node-Id`, `X-Timestamp`, `X-Signature` nad surovým telom; okno ±300 s), samotný token sa po sieti neposiela ([app/nodeauth.py](app/nodeauth.py)).
    Pri chybe operáciu **nemaže**, len zvýši `attempts` (opakovanie s backoffom do 10 s). Doručenie je teda *at-least-once*.
 4. **Príjem** (jedna transakcia na operáciu): už známe `op_id` v `inbox` sa preskočí (idempotencia); nesedí checksum alebo
    pôvod (`source_node` ≠ `origin_node` v zázname, alebo by operácia zmenila pôvod už uloženého záznamu) = odmietnutie
    bez potvrdenia; záznam sa prepíše len ak je prichádzajúca `version` vyššia (staršia = nesprávne poradie, ignoruje sa);
    nakoniec zápis do `inbox` a potvrdenie `op_id`. Kontrola pôvodu je kontrola konzistencie, **nie autentifikácia**
-   (token je zdieľaný, uzol sa môže vydávať za iný).
+   (kľúč je zdieľaný). Navyše `source_node` operácie musí sedieť s podpísaným `X-Node-Id`.
 5. **Manuálna synchronizácia** `POST /api/sync`: okamžite pošle všetko všetkým peerom. Nedostupný peer = HTTP **503**
    (operácie ostávajú v outboxe); platí to aj vtedy, keď pre neho nič nečaká (sync vtedy overí aspoň jeho `/health`
    a nehlási falošný úspech). Ak synchronizácia práve beží = **409**.
 6. **Mazanie = tombstone**: `deleted = true` a `version + 1`, replikuje sa ako každá iná zmena.
+7. **Anti-entropy** ([app/antientropy.py](app/antientropy.py)): worker pri štarte a potom každých 15 s (`ANTI_ENTROPY_INTERVAL`) porovná svoj `manifest_hash` s každým peerom; pri rozdiele stiahne cez `POST /internal/records` záznamy, ktoré mu chýbajú alebo má staršie (rovnaké pravidlá: checksum, nemenný pôvod, len vyššia verzia). Takto sa doplní aj uzol s úplne novou prázdnou databázou. Robí to aj `POST /api/sync` (pole `pulled` v odpovedi).
 
 **Integrita a overenie zhody** ([app/integrity.py](app/integrity.py)): `checksum` = SHA-256 z kanonického JSON polí záznamu.
 `GET /api/manifest` vráti počty (aktívne/zmazané), zoznam `id, origin_node, version, deleted, checksum` zoradený podľa `id`
@@ -142,7 +143,7 @@ http://localhost:19999. Výpadok uzla: `deploy/partition-vm.sh cut b` / `heal b`
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt     # raz
-.venv/bin/python -m pytest tests                                           # 60 testov, cluster musí bežať (Compose)
+.venv/bin/python -m pytest tests                                           # 120 testov, cluster musí bežať (Compose)
 ```
 
 Čisté funkcie (checksum, manifest, konfigurácia) sa testujú samostatne; ostatné testy idú proti bežiacim uzlom:
@@ -159,7 +160,8 @@ počítači: `NODE_A_URL=http://localhost:18001 NODE_B_URL=http://localhost:1800
 scripts/demo.sh            # lokálne (Compose)
 scripts/demo.sh --vm       # na 3 VM
 scripts/demo.sh --pause    # čaká na Enter pred každým krokom (obhajoba); dá sa spojiť s --vm
-scripts/demo.sh --recovery # po 10 krokoch navyše zabije api a worker uzla B a čaká, kým sa obnovia (nie je to jeden z 10 krokov)
+scripts/demo.sh --recovery # po 10 krokoch navyše zabije api a worker uzla B a čaká, kým sa obnovia, a spustí aj --resync
+scripts/demo.sh --resync   # doplnok: zmaže databázu uzla B aj s volume a čaká, kým sa B sám doplní (anti-entropy)
 ```
 
 Vyžaduje `curl` a `jq`. Skript prejde 10 krokov v poradí zo zadania a pri každej kontrole vypíše PASS/FAIL; pri chybe
@@ -192,9 +194,9 @@ skončí s kódom 1. Dáta nemaže, a ak by skončil uprostred výpadku, uzol B 
 | **Základ spolu** | **20** | | |
 | Autonómna práca počas výpadku | 4 | zápis ide vždy do lokálnej DB ([app/tickets.py](app/tickets.py)), replikácia je asynchrónna; [scripts/partition.sh](scripts/partition.sh), [deploy/partition-vm.sh](deploy/partition-vm.sh) | demo kroky 3–4 (B ďalej vytvára záznamy) |
 | Trvalá evidencia neodoslaných operácií | 4 | tabuľky `outbox` a `outbox_delivery` v Postgrese na volume ([app/schema.sql](app/schema.sql)), zápis v jednej transakcii so zmenou | demo kroky 4, 5 (reštart db a workera počas výpadku, počet čakajúcich rovnaký); stavový panel ukazuje čakajúce operácie |
-| Úplná synchronizácia po obnovení spojenia | 5 | opakovanie s backoffom v [app/worker.py](app/worker.py) (`next_delay`), dávky podľa `seq`, každý uzol posiela všetkým priamo | demo kroky 6–7 (zhoda `manifest_hash`) |
+| Úplná synchronizácia po obnovení spojenia | 5 | opakovanie s backoffom v [app/worker.py](app/worker.py) (`next_delay`), dávky podľa `seq`, každý uzol posiela všetkým priamo + anti-entropy podľa manifestu ([app/antientropy.py](app/antientropy.py)) doplní aj uzol s novou prázdnou DB | demo kroky 6–7 (zhoda `manifest_hash`), doplnok `--resync` |
 | Idempotencia, aktualizácie, mazanie a konflikty | 4 | `inbox` podľa `op_id` a kontrola `version` v `_apply_one`, tombstone v `delete_ticket`, pravidlo vlastníka (`NotOwner` → 403) | demo krok 8; testy `test_replay_same_batch_is_idempotent`, `test_out_of_order`, `test_update_foreign_ticket_forbidden` |
-| Monitoring, testy, bezpečnosť a elegancia | 3 | stavový panel `/status` + `GET /api/status`, healthchecks, Dozzle, [tests/](tests) (60 testov), token `X-Node-Token` (`secrets.compare_digest`), validácia vstupov ([app/schemas.py](app/schemas.py)), overenie checksumu | `/status`, `http://localhost:9999`, `pytest` |
+| Monitoring, testy, bezpečnosť a elegancia | 3 | stavový panel `/status` + `GET /api/status`, healthchecks, Dozzle, metriky `GET /metrics` (Prometheus), [tests/](tests) (120 testov), podpis HMAC medziuzlových požiadaviek s časovým oknom ([app/nodeauth.py](app/nodeauth.py)), CSRF kontrola Origin a bezpečnostné hlavičky v UI, validácia vstupov ([app/schemas.py](app/schemas.py)), overenie checksumu | `/status`, `/metrics`, `http://localhost:9999`, `pytest` |
 | **Rozšírenie spolu** | **20** | | |
 | **Celkom** | **40** | | |
 

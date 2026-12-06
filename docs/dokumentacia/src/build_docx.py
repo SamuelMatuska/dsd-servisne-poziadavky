@@ -300,12 +300,12 @@ table(["Technológia", "Úloha v projekte"], [
     ["Docker, Docker Compose", "kontajnery a spustenie 3 uzlov na jednom počítači"],
     ["Lima (3 VM Ubuntu), Docker Swarm, overlay", "nasadenie na 3 Docker hostiteľov (plné hodnotenie)"],
     ["Dozzle", "centralizované zobrazenie logov všetkých kontajnerov"],
-    ["pytest, bash (curl, jq)", "automatické testy (60) a skript jednotného testu `scripts/demo.sh`"],
+    ["pytest, bash (curl, jq)", "automatické testy (120) a skript jednotného testu `scripts/demo.sh`"],
 ], [6.0, 10.0])
 H2("3.2 Uzly, siete a komunikácia")
 P("Uzol tvoria tri kontajnery z jedného obrazu: **api** (FastAPI + UI), **worker** (odosiela čakajúce operácie) "
   "a **db** (PostgreSQL s vlastným volume). Uzly spolu komunikujú výhradne cez HTTP (`POST /internal/replicate`, "
-  "hlavička `X-Node-Token`); databázu iného uzla nikdy priamo nevidia.")
+  "`POST /internal/records`), každá požiadavka je podpísaná HMAC; databázu iného uzla nikdy priamo nevidia.")
 bullets([
     "`cluster` – medziuzlová sieť, sú v nej len api a worker každého uzla. V Compose je to bridge sieť, na 3 VM "
     "Swarm *overlay* sieť (VXLAN, UDP 4789). Odpojením uzla od tejto siete simulujeme výpadok.",
@@ -313,17 +313,20 @@ bullets([
 ])
 image("architektura.png", "Schéma architektúry: 3 uzly, interné siete a medziuzlová sieť cluster")
 H2("3.3 Štruktúra zdrojových súborov")
-code("""app/main.py          REST API (FastAPI), /health, /internal/replicate, /api/sync, /api/status
+code("""app/main.py          REST API (FastAPI), /health, /internal/*, /api/sync, /api/status, /metrics
 app/web.py           webové rozhranie (zoznam, detail, úprava, stavový panel)
 app/tickets.py       lokálne zápisy: zmena + outbox v jednej transakcii, pravidlo vlastníka
 app/replication.py   odoslanie (push_to_peer, sync_all) a príjem operácií (apply_ops), stav uzla
-app/worker.py        cyklus na pozadí, spätný odstup pri chybe, heartbeat pre healthcheck
+app/worker.py        cyklus na pozadí, spätný odstup pri chybe, anti-entropy, heartbeat pre healthcheck
+app/antientropy.py   pull chýbajúcich záznamov podľa manifestu peera (doplnenie prázdneho uzla)
+app/nodeauth.py      podpis a overenie medziuzlových požiadaviek (HMAC-SHA256, časové okno)
+app/metrics.py       GET /metrics vo formáte Prometheus
 app/integrity.py     checksum (SHA-256 kanonického JSON) a manifest uzla
 app/db.py, schema.sql  pool spojení a schéma (CREATE TABLE IF NOT EXISTS)
 app/templates, static  HTML šablóny, CSS, JS
 docker-compose.yml   3 uzly na jednom počítači + Dozzle
 deploy/              3 VM: vms.sh, deploy.sh, stack.yml (Swarm), partition-vm.sh
-scripts/             demo.sh (jednotný test), partition.sh (výpadok uzla)
+scripts/             demo.sh (jednotný test + doplnky --recovery, --resync), partition.sh (výpadok uzla)
 tests/               pytest: checksum, manifest, API, replikácia, UI""", "Štruktúra repozitára")
 H2("3.4 Zápis, replikácia a synchronizácia")
 P("**Zápis** je jedna transakcia: záznam v `tickets`, operácia v `outbox` a pre každého peera riadok "
@@ -357,6 +360,12 @@ code('''def _apply_one(conn, op: dict) -> None:
         tickets.upsert_ticket(conn, payload)
     conn.execute("INSERT INTO inbox (op_id, source_node, op_type, ticket_id, applied) ...")''',
      "Idempotentný príjem operácie (app/replication.py, skrátené)")
+P("**Anti-entropy:** outbox doručí operácie, ktoré na uzle vznikli, ale uzol s novou prázdnou databázou by sa "
+  "z neho nedoplnil. Worker preto pri štarte a potom každých 15 s porovná svoj `manifest_hash` s každým peerom. "
+  "Pri rozdiele nájde v manifeste peera ID, ktoré lokálne chýbajú alebo majú nižšiu verziu, stiahne ich cez "
+  "`POST /internal/records` a aplikuje podľa rovnakých pravidiel ako príjem operácie (platný checksum, nemenný "
+  "pôvod, len vyššia verzia). Stiahnutý záznam sa ďalej nešíri ani nezapisuje do inboxu. To isté spraví aj "
+  "manuálna synchronizácia `POST /api/sync`.")
 H2("3.5 Konflikty, duplicity a výpadky")
 table(["Situácia", "Riešenie"], [
     ["Súbežná úprava toho istého záznamu na dvoch uzloch", "nemôže nastať: meniť a mazať smie len vlastník (`origin_node`), inde HTTP 403. "
@@ -366,6 +375,7 @@ table(["Situácia", "Riešenie"], [
     ["Nesprávne poradie operácií", "prijme sa len vyššia verzia; staršia sa zapíše do inboxu ako `applied = false`"],
     ["Zmazanie počas výpadku", "tombstone (`deleted = true`, verzia + 1) sa replikuje ako bežná zmena"],
     ["Výpadok peera", "operácie ostávajú v outboxe na volume, worker ich opakuje; sync vráti 503"],
+    ["Strata celej databázy uzla", "anti-entropy: uzol porovná manifest s peermi a stiahne všetky chýbajúce záznamy (doplnok `demo.sh --resync`)"],
     ["Reštart DB alebo workera", "outbox je v DB, pool zahodí pokazené spojenia, kontajnery majú `restart` politiku"],
     ["Poškodené dáta", "checksum sa pri príjme prepočíta a nesúhlasná operácia sa odmietne; manifest hlási `checksum_errors`"],
 ], [5.0, 11.0])
@@ -422,13 +432,20 @@ table(["Metóda a cesta", "Popis", "Odpovede"], [
     ["`GET /api/manifest`", "manifest uzla a `manifest_hash`", "200"],
     ["`POST /api/sync`", "okamžitá synchronizácia so všetkými peermi", "200, 503 (peer nedostupný), 409 (sync beží)"],
     ["`GET /api/status`", "stav uzla a peerov pre stavový panel", "200"],
-    ["`POST /internal/replicate`", "príjem dávky operácií (max. 500) od iného uzla, hlavička `X-Node-Token`", "200 `{acked: [...]}`, 401, 422 (viac ako 500)"],
+    ["`POST /internal/replicate`", "príjem dávky operácií (max. 500) od iného uzla, podpísané HMAC", "200 `{acked: [...]}`, 401, 422 (viac ako 500)"],
+    ["`POST /internal/records`", "plné záznamy podľa zoznamu ID (max. 500) pre anti-entropy, podpísané HMAC", "200 `{records: [...]}`, 401, 422"],
+    ["`GET /metrics`", "metriky uzla vo formáte Prometheus", "200"],
 ], [4.6, 7.4, 4.0])
-P("**Autentifikácia:** používateľské rozhranie je bez prihlasovania (určené pre dôveryhodnú internú sieť). "
-  "Medziuzlové rozhranie `/internal/replicate` je chránené zdieľaným tokenom `NODE_TOKEN` v hlavičke "
-  "`X-Node-Token`, porovnávaným v konštantnom čase (`secrets.compare_digest`).")
+P("**Autentifikácia uzlov:** každá požiadavka na `/internal/*` nesie hlavičky `X-Node-Id`, `X-Timestamp` a "
+  "`X-Signature` = HMAC-SHA256 kľúčom `NODE_TOKEN` nad ID uzla, časom a surovým telom (`app/nodeauth.py`). "
+  "Príjemca podpis overí v konštantnom čase (`hmac.compare_digest`), odmietne požiadavku staršiu ako 5 minút "
+  "(ochrana proti zopakovaniu), neznámy alebo vlastný `X-Node-Id` a operáciu, ktorej `source_node` nesedí "
+  "s podpísaným uzlom. Kľúč sa po sieti neposiela a zmenené telo neprejde.")
+P("**Používateľské rozhranie** je bez prihlasovania (určené pre dôveryhodnú internú sieť). Proti CSRF chráni "
+  "kontrola hlavičky `Origin` (alebo `Referer`) pri POST formulároch – cudzí pôvod dostane 403 – a HTML odpovede "
+  "majú bezpečnostné hlavičky `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` a `Referrer-Policy`.")
 P("**Spracovanie chýb:** vstupy validuje Pydantic (`app/schemas.py`: názov 1–200 znakov, popis max. 5000, "
-  "povolené hodnoty priority a stavu) → 422. Neexistujúci alebo zmazaný záznam → 404, cudzí záznam → 403, zlý token → 401. "
+  "povolené hodnoty priority a stavu) → 422. Neexistujúci alebo zmazaný záznam → 404, cudzí záznam → 403, chybný podpis uzla → 401. "
   "Pri replikácii sa neplatná operácia nepotvrdí (odosielateľ ju zopakuje) a chyba jednej operácie nezruší "
   "ostatné, lebo každá má vlastnú transakciu.")
 
@@ -439,8 +456,9 @@ table(["Premenná", "Význam", "Príklad"], [
     ["`NODE_ID`", "identita uzla (povinná, A/B/C; inak sa uzol nespustí)", "`A`"],
     ["`PEERS`", "ostatné uzly a ich adresy", "`B=http://node-b-api:8000,C=http://node-c-api:8000`"],
     ["`DATABASE_URL`", "pripojenie k lokálnej DB uzla", "`postgresql://tickets:…@node-a-db:5432/tickets`"],
-    ["`NODE_TOKEN`", "zdieľané tajomstvo uzlov (zo súboru `.env`, necommituje sa)", "nastaviť vlastné"],
+    ["`NODE_TOKEN`", "zdieľaný kľúč na podpis HMAC medziuzlových požiadaviek (zo súboru `.env`)", "nastaviť vlastné"],
     ["`SYNC_INTERVAL`", "interval workera v sekundách", "`2`"],
+    ["`ANTI_ENTROPY_INTERVAL`", "ako často worker porovná manifest s peermi (s)", "`15`"],
     ["`UI_PORT_BASE`, `LOGS_PORT`", "porty UI a Dozzle pre odkazy v rozhraní (uzol A = základ + 1)", "Compose `8000`, `9999`; VM `18000`, `19999`"],
 ], [3.2, 6.8, 6.0])
 P("Súbor `.env` sa vytvorí z `.env.example` a necommituje sa. V repozitári sú len vývojové predvolené hodnoty "
@@ -472,9 +490,9 @@ P("Projekt sme vyvíjali vo dvojici v gite (repozitár na GitHube). Najprv sme s
   "replikačný protokol, scenár testu), potom sme implementovali po krokoch: lokálne CRUD operácie, outbox, "
   "worker a príjem operácií, stavový panel, výpadok uzla, nasadenie na 3 VM. Každý krok sme overili testami "
   "proti bežiacim uzlom.")
-P("**Automatické testy** (`tests/`, pytest, **60 testov**): čisté funkcie (checksum, manifest, konfigurácia) a "
+P("**Automatické testy** (`tests/`, pytest, **120 testov**): čisté funkcie (checksum, manifest, konfigurácia) a "
   "integračné testy proti bežiacim trom uzlom – replikácia, idempotencia (rovnaká dávka 2×), nesprávne poradie "
-  "verzií, tombstone, pravidlo vlastníka (403), zlý token (401), zlý checksum a nesúhlasný pôvod, bezpečné "
+  "verzií, tombstone, pravidlo vlastníka (403), podpis HMAC (zlý podpis, starý čas, cudzí uzol → 401), CSRF (403), anti-entropy (doplnenie chýbajúceho záznamu), `/metrics`, zlý checksum a nesúhlasný pôvod, bezpečné "
   "zlyhanie `/api/sync` (503), prežitie reštartu databázy a webové UI.")
 code("$ .venv/bin/python -m pytest tests -q\n" +
      (DOC_DIR / "testy-vystup.txt").read_text().strip(), "Výsledok automatických testov (2026-12-06)")
@@ -500,7 +518,7 @@ limactl shell dsd-a -- sudo docker stack ps dsd   # každý uzol beží na inej 
 P("Overenie: UI http://localhost:18001–18003, panel http://localhost:18001/status, logy http://localhost:19999.")
 H2("7.3 Testy a jednotný test")
 code("""python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest tests     # 60 testov, cluster musí bežať
+.venv/bin/python -m pytest tests     # 120 testov, cluster musí bežať
 scripts/demo.sh --recovery           # jednotný test lokálne + obnova kontajnerov (--vm na 3 VM, --pause na obhajobu)""")
 
 # 8 ---------------------------------------------------------------
@@ -553,13 +571,13 @@ demo_txt = (DOC_DIR / "demo-vystup.txt").read_text()
 started = re.search(r"Spustené: (.+)", demo_txt).group(1)
 P(f"Test vykonáva skript `scripts/demo.sh`, ktorý prejde kroky v poradí zo zadania a pri každej kontrole vypíše "
   f"PASS/FAIL. Nižšie je skutočný beh na troch uzloch v Docker Compose zo dňa **{started}** (úplný výstup je "
-  f"v súbore `docs/dokumentacia/demo-vystup.txt`). Výsledok: **všetkých 10 krokov PASS** a PASS aj v doplnkovom "
-  f"teste obnovy kontajnerov (`--recovery`). Záznamy: T1 a T0 vytvorené na A, T2 vytvorený na A počas výpadku, TB (vo výstupe skriptu T3) vytvorený na B počas výpadku.")
+  f"v súbore `docs/dokumentacia/demo-vystup.txt`). Výsledok: **všetkých 10 krokov PASS** a PASS aj v doplnkoch "
+  f"(`--recovery`): obnova kontajnerov a doplnenie uzla so zmazanou databázou. Záznamy: T1 a T0 vytvorené na A, T2 vytvorený na A počas výpadku, TB (vo výstupe skriptu T3) vytvorený na B počas výpadku.")
 table(["Testovací krok", "Očakávaný výsledok", "Skutočný výsledok", "Dôkaz / stav"], [
     ["1. Spustenie uzlov A, B, C (`docker compose up -d --build`)", "všetky kontajnery bežia a sú zdravé",
      "A, B, C odpovedajú na `/health` 200", "PASS; výstup kroku 1 (`/health`)"],
     ["2. Vytvorenie údaja na A a replikácia", "T1 a T0 sa objavia na B a C s verziou 1",
-     "T1 aj T0 sú na B aj C (v1), replikácia trvala ~4 s", "PASS; `GET /api/tickets/{id}` na B a C"],
+     "T1 aj T0 sú na B aj C (v1), replikácia trvala ~3 s", "PASS; `GET /api/tickets/{id}` na B a C"],
     ["3. Odpojenie uzla B (`partition.sh cut b`)", "B beží lokálne, A ho vidí offline",
      "B odpovedá na `/health`, `peers.B.online = false` na A", "PASS; stavový panel (obr. 6)"],
     ["4. Rozdielne údaje na A aj B", "A: nový záznam, úprava T1 (v2), zmazanie T0; B: nový záznam; úprava cudzieho T1 na B zakázaná",
@@ -569,18 +587,20 @@ table(["Testovací krok", "Očakávaný výsledok", "Skutočný výsledok", "Dô
     ["6. Obnovenie spojenia (`partition.sh heal b`)", "B je znova online",
      "`peers.B.online = true` na A, bez ručného zásahu", "PASS"],
     ["7. Doplnenie chýbajúcich operácií", "worker sám doručí všetko, manifesty sa zhodujú",
-     "zhoda `manifest_hash` na A, B, C po ~4 s; T2 a T1 v2 na B a C, TB na A a C; T0 zmazaný na všetkých (404, tombstone v2); outboxy prázdne",
+     "zhoda `manifest_hash` na A, B, C po ~5 s; T2 a T1 v2 na B a C, TB na A a C; T0 zmazaný na všetkých (404, tombstone v2); outboxy prázdne",
      "PASS; I1, I6 (obr. 8)"],
     ["8. Opakovaná synchronizácia", "žiadne duplicity, nič sa nezmení",
-     "simulované stratené potvrdenie 10 doručení; A poslal 10 operácií znova, B a C ich len potvrdili; inbox B/C 367/376 → 367/376; 2. kolo poslané 0",
+     "simulované stratené potvrdenie 10 doručení; A poslal 10 operácií znova, B a C ich len potvrdili; inbox B/C 51/1029 → 51/1029; 2. kolo poslané 0",
      "PASS; I3; každé ID v manifeste práve raz"],
     ["9. Porovnanie manifestov, počtov, ID, verzií, checksumov", "zhodné počty, hash, verzie a checksumy",
-     "A, B, C: 271 záznamov (225 aktívnych, 46 zmazaných), hash 18fef276e8fb; T0 v2 T, T1 v2, T2 v1, TB v1 zhodné; `checksum_errors` prázdne",
+     "A, B, C: 758 záznamov (624 aktívnych, 134 zmazaných), hash c3c046b2bbc3; T0 v2 T, T1 v2, T2 v1, TB v1 zhodné; `checksum_errors` prázdne",
      "PASS; `GET /api/manifest`"],
     ["10. Reštart uzla B (api, db, worker)", "dáta ostanú, hash rovnaký",
-     "hash B pred aj po reštarte 18fef276e8fb; TB z výpadku existuje; A = B = C", "PASS; I7"],
+     "hash B pred aj po reštarte c3c046b2bbc3; TB z výpadku existuje; A = B = C", "PASS; I7"],
     ["Doplnok: pád procesu api a workera B", "kontajner sa sám obnoví, dáta ostanú",
      "api aj worker B nahradené automaticky, B zdravý, hash A = B = C", "PASS; `restart: unless-stopped`"],
+    ["Doplnok: strata celej databázy uzla B (`--resync`)", "B sa sám doplní z ostatných uzlov (anti-entropy)",
+     "DB uzla B zmazaná aj s volume, B štartuje prázdny; worker B stiahol od A všetkých 758 záznamov, hash A = B = C", "PASS; log `anti_entropy` workera B"],
 ], [3.4, 3.8, 5.6, 3.2], font=8)
 vm_file = DOC_DIR / "demo-vm-vystup.txt"
 vm_txt = vm_file.read_text() if vm_file.exists() else ""
@@ -588,7 +608,7 @@ VM_OK = "všetkých 10 krokov PASS" in vm_txt
 if VM_OK:
     vm_started = re.search(r"Spustené: (.+)", vm_txt).group(1)
     P(f"**Beh na troch VM:** rovnaký scenár (`scripts/demo.sh --vm --recovery`) sme spustili aj na troch "
-      f"virtuálnych strojoch v Docker Swarme dňa **{vm_started}** s výsledkom **všetkých 10 krokov PASS** "
+      f"virtuálnych strojoch v Docker Swarme dňa **{vm_started}** s výsledkom **všetkých 10 krokov PASS** a PASS v oboch doplnkoch "
       f"(výstup `docs/dokumentacia/demo-vm-vystup.txt`). Výpadok uzla B sa tam simuluje zahodením overlay "
       f"prevádzky (UDP 4789) firewallom na VM `dsd-b`, reštart uzla cez `docker service update --force`.")
 else:
@@ -602,21 +622,22 @@ P("Dôkaz, že uzly bežia na troch rôznych hostiteľoch, je v kroku 1 výstupu
 H1("10. Záver")
 P("Zadanie variantu 2 je splnené v základnom aj rozšírenom rozsahu: tri uzly z jedného obrazu s vlastnou "
   "databázou a volume, automatická aj manuálna replikácia, stavový panel, práca počas výpadku, trvalý outbox, "
-  "automatická synchronizácia po pripojení, idempotentné opakovanie, health checks, centralizované logy, "
+  "automatická synchronizácia po pripojení, doplnenie prázdneho uzla (anti-entropy), idempotentné opakovanie, "
+  "podpísaná medziuzlová komunikácia, health checks, centralizované logy, metriky, "
   "automatické nasadenie a beh na troch VM cez Docker Swarm s overlay sieťou. Jednotný test prešiel vo všetkých "
-  "10 krokoch " + ("lokálne aj na troch VM" if VM_OK else "lokálne") + " a 60 automatických testov prechádza.")
+  "10 krokoch " + ("lokálne aj na troch VM" if VM_OK else "lokálne") + " a 120 automatických testov prechádza.")
 P("**Obmedzenia riešenia:**")
 bullets([
-    "bez prihlasovania používateľov a bez CSRF ochrany (rozhranie pre dôveryhodnú sieť),",
-    "uzly sa overujú jedným zdieľaným tokenom; v ostrej prevádzke by sme použili TLS a samostatný kľúč pre každý uzol,",
+    "bez prihlasovania používateľov (rozhranie pre dôveryhodnú sieť; proti CSRF chráni kontrola `Origin`),",
+    "uzly podpisujú požiadavky jedným zdieľaným kľúčom a prevádzka nie je šifrovaná; v ostrej prevádzke by sme pridali TLS a kľúč pre každý uzol,",
     "konflikty sa nerozhodujú, ale vylučujú pravidlom vlastníka; cudzí záznam nemožno upraviť ani počas výpadku vlastníka,",
     "úplná replikácia bez shardingu – každý uzol drží všetky dáta,",
-    "uzol so stratenou databázou sa sám znova nenaplní (chýba anti-entropy / plný resync podľa manifestu),",
+    "záznamy, ktoré sa stratili s databázou uzla skôr, než ich uzol odoslal, obnoviť nemožno (iný uzol ich nemá),",
     "outbox a inbox sa nečistia (rastú s počtom operácií).",
 ])
-P("**Možnosti ďalšieho rozvoja:** anti-entropy synchronizácia porovnaním manifestov (obnova prázdneho uzla), "
+P("**Možnosti ďalšieho rozvoja:** efektívnejšia anti-entropy (Merkle strom namiesto celého manifestu), "
   "čistenie potvrdených operácií, TLS a kľúč per uzol, prihlasovanie používateľov a roly, slučovanie súbežných "
-  "zmien (napr. pole po poli alebo CRDT) namiesto pravidla vlastníka a metriky (Prometheus/Grafana).")
+  "zmien (napr. pole po poli alebo CRDT) namiesto pravidla vlastníka a Grafana nad existujúcim `/metrics`.")
 
 # Číslo strany v päte (titulná strana bez čísla)
 sec = doc.sections[0]
