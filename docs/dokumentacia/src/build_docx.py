@@ -5,6 +5,7 @@ Spustenie (z koreňa repa, potrebuje python-docx):
 Výstup: docs/dokumentacia/Dokumentacia_DT1_servisne_poziadavky.docx
 """
 import copy
+import os
 import re
 from pathlib import Path
 
@@ -221,10 +222,12 @@ def toc():
     end.set(qn("w:fldCharType"), "end")
     p.add_run()._r.append(end)
     # Word sa pri otvorení opýta, či aktualizovať polia -> obsah sa vyplní sám
-    settings = doc.settings.element
-    upd = OxmlElement("w:updateFields")
-    upd.set(qn("w:val"), "true")
-    settings.append(upd)
+    # (BEZ_DIALOGU=1: bez otázky, obsah sa aktualizuje cez AppleScript vo Worde)
+    if not os.environ.get("BEZ_DIALOGU"):
+        settings = doc.settings.element
+        upd = OxmlElement("w:updateFields")
+        upd.set(qn("w:val"), "true")
+        settings.append(upd)
 
 
 def page_break():
@@ -291,7 +294,7 @@ H1("3. Architektúra")
 H2("3.1 Použité technológie")
 table(["Technológia", "Úloha v projekte"], [
     ["Python 3.12, FastAPI, Uvicorn", "REST API, webové rozhranie a príjem replikácie (`/internal/replicate`)"],
-    ["Jinja2 + vlastné CSS a JS", "serverom renderované UI (zoznam, detail, stavový panel), obnova každé 3 s"],
+    ["Jinja2 + vlastné CSS a JS", "serverom renderované UI (zoznam, detail, stavový panel), obnova každé 3 s"],
     ["PostgreSQL 16, psycopg 3 + pool", "lokálna databáza uzla, transakcie, zámky riadkov a advisory locks"],
     ["httpx", "HTTP klient workera (odosielanie dávok operácií, health check peerov)"],
     ["Docker, Docker Compose", "kontajnery a spustenie 3 uzlov na jednom počítači"],
@@ -304,9 +307,9 @@ P("Uzol tvoria tri kontajnery z jedného obrazu: **api** (FastAPI + UI), **worke
   "a **db** (PostgreSQL s vlastným volume). Uzly spolu komunikujú výhradne cez HTTP (`POST /internal/replicate`, "
   "hlavička `X-Node-Token`); databázu iného uzla nikdy priamo nevidia.")
 bullets([
-    "**`cluster`** – medziuzlová sieť, sú v nej len api a worker každého uzla. V Compose je to bridge sieť, na 3 VM "
+    "`cluster` – medziuzlová sieť, sú v nej len api a worker každého uzla. V Compose je to bridge sieť, na 3 VM "
     "Swarm *overlay* sieť (VXLAN, UDP 4789). Odpojením uzla od tejto siete simulujeme výpadok.",
-    "**`net_a`, `net_b`, `net_c`** – interná sieť uzla (api, worker, db). Databáza je len tu, iné uzly ju nedosiahnu.",
+    "`net_a`, `net_b`, `net_c` – interná sieť uzla (api, worker, db). Databáza je len tu, iné uzly ju nedosiahnu.",
 ])
 image("architektura.png", "Schéma architektúry: 3 uzly, interné siete a medziuzlová sieť cluster")
 H2("3.3 Štruktúra zdrojových súborov")
@@ -378,8 +381,8 @@ code('''node-a-api:
   environment:
     NODE_ID: A
     PEERS: "B=http://node-b-api:8000,C=http://node-c-api:8000"
-    DATABASE_URL: postgresql://tickets:tickets@node-a-db:5432/tickets
-    NODE_TOKEN: ${NODE_TOKEN:-dev-token}
+    DATABASE_URL: postgresql://tickets:<heslo>@node-a-db:5432/tickets
+    NODE_TOKEN: ${NODE_TOKEN}
   healthcheck: {test: [... urlopen('http://localhost:8000/health') ...], interval: 5s}
   depends_on: {node-a-db: {condition: service_healthy}}
   networks: [net_a, cluster]''', "Definícia api uzla A v docker-compose.yml (skrátené)")
@@ -413,13 +416,13 @@ table(["Metóda a cesta", "Popis", "Odpovede"], [
     ["`GET /health`", "zdravie uzla vrátane spojenia s DB (healthcheck)", "200, 503"],
     ["`GET /api/tickets`", "zoznam aktívnych požiadaviek", "200"],
     ["`POST /api/tickets`", "vytvorenie (`title`, `description`, `priority`, `status`, `assignee`)", "201, 422"],
-    ["`GET /api/tickets/{id}`", "detail požiadavky", "200, 404"],
+    ["`GET /api/tickets/{id}`", "detail požiadavky", "200, 404, 422 (zlé ID)"],
     ["`PUT /api/tickets/{id}`", "čiastočná úprava (len vlastník)", "200, 403, 404, 422"],
-    ["`DELETE /api/tickets/{id}`", "zmazanie = tombstone (len vlastník)", "200, 403, 404"],
+    ["`DELETE /api/tickets/{id}`", "zmazanie = tombstone (len vlastník)", "200, 403, 404, 422 (zlé ID)"],
     ["`GET /api/manifest`", "manifest uzla a `manifest_hash`", "200"],
     ["`POST /api/sync`", "okamžitá synchronizácia so všetkými peermi", "200, 503 (peer nedostupný), 409 (sync beží)"],
     ["`GET /api/status`", "stav uzla a peerov pre stavový panel", "200"],
-    ["`POST /internal/replicate`", "príjem dávky operácií (max. 500) od iného uzla, hlavička `X-Node-Token`", "200 `{acked: [...]}`, 401"],
+    ["`POST /internal/replicate`", "príjem dávky operácií (max. 500) od iného uzla, hlavička `X-Node-Token`", "200 `{acked: [...]}`, 401, 422 (viac ako 500)"],
 ], [4.6, 7.4, 4.0])
 P("**Autentifikácia:** používateľské rozhranie je bez prihlasovania (určené pre dôveryhodnú internú sieť). "
   "Medziuzlové rozhranie `/internal/replicate` je chránené zdieľaným tokenom `NODE_TOKEN` v hlavičke "
@@ -438,8 +441,10 @@ table(["Premenná", "Význam", "Príklad"], [
     ["`DATABASE_URL`", "pripojenie k lokálnej DB uzla", "`postgresql://tickets:…@node-a-db:5432/tickets`"],
     ["`NODE_TOKEN`", "zdieľané tajomstvo uzlov (zo súboru `.env`, necommituje sa)", "nastaviť vlastné"],
     ["`SYNC_INTERVAL`", "interval workera v sekundách", "`2`"],
+    ["`UI_PORT_BASE`, `LOGS_PORT`", "porty UI a Dozzle pre odkazy v rozhraní (uzol A = základ + 1)", "Compose `8000`, `9999`; VM `18000`, `19999`"],
 ], [3.2, 6.8, 6.0])
-P("Súbor `.env` sa vytvorí z `.env.example`. Skutočné heslá ani tokeny nie sú súčasťou dokumentácie ani repozitára.")
+P("Súbor `.env` sa vytvorí z `.env.example` a necommituje sa. V repozitári sú len vývojové predvolené hodnoty "
+  "(heslo DB `tickets`, záložný token `dev-token`), ktoré sa v ostrej prevádzke nahradia vlastnými cez `.env`.")
 H2("5.2 Kontrola dostupnosti a obnova")
 bullets([
     "**api:** healthcheck volá `/health` (overí aj spojenie s DB), každých 5 s,",
@@ -451,12 +456,13 @@ bullets([
 ])
 H2("5.3 Logy, databázy, zastavenie a reset")
 table(["Úloha", "Príkaz / adresa"], [
-    ["Centralizované logy", "Dozzle http://localhost:9999 (na VM :19999); logy sú JSON na stdout"],
+    ["Centralizované logy", "Dozzle http://localhost:9999 (na VM :19999); logy aplikácie a workera sú JSON na stdout"],
     ["Logy jednej služby", "`docker compose logs -f node-a-worker`"],
     ["Prístup k databáze uzla", "`docker compose exec node-a-db psql -U tickets -d tickets`"],
     ["Čakajúce operácie", "`SELECT target_node, count(*) FROM outbox_delivery WHERE delivered_at IS NULL GROUP BY 1;`"],
     ["Zastavenie (dáta ostávajú)", "`docker compose down`; VM: `deploy/deploy.sh down`, `deploy/vms.sh stop`"],
     ["Reset údajov (zmaže volumes)", "`docker compose down -v && docker compose up -d --build`"],
+    ["Reset údajov na VM", "`deploy/deploy.sh down`, potom na každej VM `sudo docker volume rm dsd_db_a` (b, c) a `deploy/deploy.sh`"],
     ["Výpadok uzla", "`scripts/partition.sh cut b` / `heal b`; VM: `deploy/partition-vm.sh cut b` / `heal b`"],
 ], [4.5, 11.5])
 
@@ -486,7 +492,7 @@ code("""cp .env.example .env              # raz; v .env nastaviť NODE_TOKEN
 docker compose up -d --build      # postaví obraz a spustí uzly A, B, C + Dozzle
 docker compose ps                 # api, worker a db musia byť (healthy)""")
 P("Overenie: http://localhost:8001, :8002, :8003 (UI uzlov A, B, C), stavový panel http://localhost:8001/status "
-  "ukazuje všetky uzly online a rovnaký `manifest_hash`; `curl localhost:8001/health` vráti `{\"status\":\"ok\"}`.")
+  "ukazuje všetky uzly online a rovnaký `manifest_hash`; `curl localhost:8001/health` vráti `{\"status\":\"ok\",\"node\":\"A\"}`.")
 H2("7.2 Tri virtuálne stroje (Docker Swarm)")
 code("""deploy/vms.sh                     # vytvorí/spustí VM dsd-a, dsd-b, dsd-c a Swarm
 deploy/deploy.sh                  # build obrazu na každej VM + docker stack deploy
@@ -495,7 +501,7 @@ P("Overenie: UI http://localhost:18001–18003, panel http://localhost:18001/sta
 H2("7.3 Testy a jednotný test")
 code("""python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pytest tests     # 60 testov, cluster musí bežať
-scripts/demo.sh                      # jednotný test lokálne (--vm na 3 VM, --pause na obhajobu)""")
+scripts/demo.sh --recovery           # jednotný test lokálne + obnova kontajnerov (--vm na 3 VM, --pause na obhajobu)""")
 
 # 8 ---------------------------------------------------------------
 H1("8. Návod na používanie aplikácie")
@@ -511,9 +517,13 @@ bullets([
     "**Stav uzlov:** záložka *Stav uzlov* ukazuje dostupnosť peerov, počty, čakajúce operácie, poslednú chybu a "
     "zhodu `manifest_hash`. Tlačidlo *Synchronizovať teraz* spustí okamžitú synchronizáciu.",
     "**Logy:** záložka *Logy (Dozzle)* otvorí logy všetkých kontajnerov.",
+    "**Výpadok uzla:** v rozhraní sa uzol neodpája; slúži na to `scripts/partition.sh cut b` a `heal b` "
+    "(na VM `deploy/partition-vm.sh`). Počas výpadku sa s uzlom B pracuje ďalej cez jeho vlastné UI na porte 8002.",
 ])
 image("ui-detail-vlastny.png", "Detail vlastnej požiadavky na uzle A: úprava a zmazanie", 13.5)
 image("ui-detail.png", "Detail požiadavky z uzla B zobrazený na uzle A: len na čítanie (pravidlo vlastníka)", 13.5)
+P("Snímky stavového panela (obr. 5 až 8) sú z čistého samostatného behu, preto majú iné počty záznamov a iný "
+  "`manifest_hash` než tabuľka jednotného testu v kapitole 9.")
 image("status-ok.png", "Stavový panel: všetky uzly online, nič nečaká, rovnaký manifest_hash")
 image("status-vypadok.png", "Uzol B odpojený: A vidí B offline, čakajúcu operáciu a dôvod chyby")
 image("status-vypadok-b.png", "Ten istý výpadok z pohľadu uzla B: pracuje ďalej lokálne, operácie čakajú")
@@ -543,11 +553,11 @@ demo_txt = (DOC_DIR / "demo-vystup.txt").read_text()
 started = re.search(r"Spustené: (.+)", demo_txt).group(1)
 P(f"Test vykonáva skript `scripts/demo.sh`, ktorý prejde kroky v poradí zo zadania a pri každej kontrole vypíše "
   f"PASS/FAIL. Nižšie je skutočný beh na troch uzloch v Docker Compose zo dňa **{started}** (úplný výstup je "
-  f"v súbore `docs/dokumentacia/demo-vystup.txt`). Výsledok: **všetkých 10 krokov PASS**, vrátane doplnkového "
-  f"testu obnovy kontajnerov. Záznamy: T1 a T0 vytvorené na A, T2 vytvorený na A počas výpadku, TB vytvorený na B počas výpadku.")
+  f"v súbore `docs/dokumentacia/demo-vystup.txt`). Výsledok: **všetkých 10 krokov PASS** a PASS aj v doplnkovom "
+  f"teste obnovy kontajnerov (`--recovery`). Záznamy: T1 a T0 vytvorené na A, T2 vytvorený na A počas výpadku, TB (vo výstupe skriptu T3) vytvorený na B počas výpadku.")
 table(["Testovací krok", "Očakávaný výsledok", "Skutočný výsledok", "Dôkaz / stav"], [
     ["1. Spustenie uzlov A, B, C (`docker compose up -d --build`)", "všetky kontajnery bežia a sú zdravé",
-     "A, B, C odpovedajú na `/health` 200", "PASS; `docker compose ps` (healthy)"],
+     "A, B, C odpovedajú na `/health` 200", "PASS; výstup kroku 1 (`/health`)"],
     ["2. Vytvorenie údaja na A a replikácia", "T1 a T0 sa objavia na B a C s verziou 1",
      "T1 aj T0 sú na B aj C (v1), replikácia trvala ~4 s", "PASS; `GET /api/tickets/{id}` na B a C"],
     ["3. Odpojenie uzla B (`partition.sh cut b`)", "B beží lokálne, A ho vidí offline",
@@ -562,13 +572,13 @@ table(["Testovací krok", "Očakávaný výsledok", "Skutočný výsledok", "Dô
      "zhoda `manifest_hash` na A, B, C po ~4 s; T2 a T1 v2 na B a C, TB na A a C; T0 zmazaný na všetkých (404, tombstone v2); outboxy prázdne",
      "PASS; I1, I6 (obr. 8)"],
     ["8. Opakovaná synchronizácia", "žiadne duplicity, nič sa nezmení",
-     "simulované stratené potvrdenie 10 doručení; A poslal 10 operácií znova, B a C ich len potvrdili; inbox B/C 296/304 → 296/304; 2. kolo poslané 0",
+     "simulované stratené potvrdenie 10 doručení; A poslal 10 operácií znova, B a C ich len potvrdili; inbox B/C 367/376 → 367/376; 2. kolo poslané 0",
      "PASS; I3; každé ID v manifeste práve raz"],
     ["9. Porovnanie manifestov, počtov, ID, verzií, checksumov", "zhodné počty, hash, verzie a checksumy",
-     "A, B, C: 219 záznamov (182 aktívnych, 37 zmazaných), hash 494d78653114; T0 v2 T, T1 v2, T2 v1, TB v1 zhodné; `checksum_errors` prázdne",
+     "A, B, C: 271 záznamov (225 aktívnych, 46 zmazaných), hash 18fef276e8fb; T0 v2 T, T1 v2, T2 v1, TB v1 zhodné; `checksum_errors` prázdne",
      "PASS; `GET /api/manifest`"],
     ["10. Reštart uzla B (api, db, worker)", "dáta ostanú, hash rovnaký",
-     "hash B pred aj po reštarte 494d78653114; TB z výpadku existuje; A = B = C", "PASS; I7"],
+     "hash B pred aj po reštarte 18fef276e8fb; TB z výpadku existuje; A = B = C", "PASS; I7"],
     ["Doplnok: pád procesu api a workera B", "kontajner sa sám obnoví, dáta ostanú",
      "api aj worker B nahradené automaticky, B zdravý, hash A = B = C", "PASS; `restart: unless-stopped`"],
 ], [3.4, 3.8, 5.6, 3.2], font=8)
@@ -584,9 +594,9 @@ if VM_OK:
 else:
     P("**Beh na troch VM:** rovnaký scenár spúšťa `scripts/demo.sh --vm`; výpadok uzla B sa simuluje zahodením "
       "overlay prevádzky (UDP 4789) firewallom na VM `dsd-b`.")
-P("Dôkaz, že uzly bežia na troch rôznych hostiteľoch: `limactl list` (3 VM), rôzny hostname, jadro a IP adresa "
-  "každej VM, `docker node ls` (3 uzly Swarmu) a `docker stack ps dsd` (stĺpec NODE: uzol A na `lima-dsd-a`, "
-  "B na `lima-dsd-b`, C na `lima-dsd-c`).")
+P("Dôkaz, že uzly bežia na troch rôznych hostiteľoch, je v kroku 1 výstupu `demo-vm-vystup.txt`: `docker node ls` "
+  "(3 uzly Swarmu) a `docker stack ps dsd` (stĺpec NODE: uzol A na `lima-dsd-a`, B na `lima-dsd-b`, C na `lima-dsd-c`). "
+  "Na obhajobe ho doplníme naživo cez `limactl list` a hostname, jadro a IP adresu každej VM (postup v `docs/obhajoba.md`).")
 
 # 10 --------------------------------------------------------------
 H1("10. Záver")
@@ -607,6 +617,20 @@ bullets([
 P("**Možnosti ďalšieho rozvoja:** anti-entropy synchronizácia porovnaním manifestov (obnova prázdneho uzla), "
   "čistenie potvrdených operácií, TLS a kľúč per uzol, prihlasovanie používateľov a roly, slučovanie súbežných "
   "zmien (napr. pole po poli alebo CRDT) namiesto pravidla vlastníka a metriky (Prometheus/Grafana).")
+
+# Číslo strany v päte (titulná strana bez čísla)
+sec = doc.sections[0]
+sec.different_first_page_header_footer = True
+fp = sec.footer.paragraphs[0] if sec.footer.paragraphs else sec.footer.add_paragraph()
+fp.alignment = 1
+for kind, text in (("begin", None), (None, " PAGE "), ("separate", None), (None, "1"), ("end", None)):
+    r = fp.add_run()
+    if kind:
+        fc = OxmlElement("w:fldChar"); fc.set(qn("w:fldCharType"), kind); r._r.append(fc)
+    elif text.strip() == "PAGE":
+        it = OxmlElement("w:instrText"); it.set(qn("xml:space"), "preserve"); it.text = text; r._r.append(it)
+    else:
+        r.text = text
 
 doc.save(OUT)
 print(f"uložené: {OUT}")

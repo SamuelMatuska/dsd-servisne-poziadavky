@@ -78,6 +78,8 @@ záznam, jeho verzia a checksum. Checksum v manifeste sa prepočítava z polí z
 **Krok 10 – Reštart uzla** (Študent 2)
 Povieme: „Reštartujeme api, worker aj databázu uzla B. Dáta ležia vo volume, po štarte je hash rovnaký a záznam
 vytvorený počas výpadku tam je.“ (Na VM: `docker service update --force`.)
+Ak sa spýtajú, či dáta prežijú aj **nový** kontajner (nielen reštart toho istého): `docker compose up -d --force-recreate node-b-db node-b-api node-b-worker` a potom porovnať `manifest_hash` na `/status`.
+Prázdnu alebo stratenú DB uzla systém sám nedoplní (nemáme anti-entropy). Zadaný scenár je výpadok spojenia a outbox drží operácie aj počas dlhého výpadku.
 
 **Obnova kontajnera po páde** (voliteľne, mimo 10 krokov: `scripts/demo.sh --recovery`)
 Ukážeme: `docker compose exec node-b-api python -c "import os,signal; os.kill(1, signal.SIGTERM)"` a potom
@@ -201,6 +203,6 @@ a `restart` politika kontajner obnoví po páde.
 | Krok 7 trvá dlhšie | worker po chybe čaká až 10 s; počkať, alebo `POST /api/sync` (tlačidlo v paneli) |
 | `409` pri sync | sync práve beží (worker), skript to zopakuje sám |
 | B zostal odpojený po prerušení dema | `scripts/partition.sh heal b` (VM: `deploy/partition-vm.sh heal b`) |
-| Kontajner po `docker kill` nenabehol (Compose) | je to očakávané (`unless-stopped`); `docker compose start <služba>`. Obnovu ukazujeme cez `kill` PID 1 zvnútra, viď krok 10 |
+| Kontajner po `docker kill` nenabehol (Compose) | je to očakávané (`unless-stopped`); `docker compose start <služba>`. Obnovu ukazujeme cez `kill` PID 1 zvnútra, viď Obnova kontajnera po páde (`--recovery`) |
 | Kontajner `unhealthy` | `docker compose logs node-b-api`, alebo Dozzle |
 | Úplný reset (zmaže dáta!) | `docker compose down -v && docker compose up -d --build` |

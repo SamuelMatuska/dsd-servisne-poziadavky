@@ -1,4 +1,5 @@
-Spustené: 2026-12-06 20:10:17
+Spustené: 2026-12-06 21:55:39
+
 
 ━━ Krok 1/10 – Spustenie uzlov A, B, C
    Tri uzly (api + worker + databáza s vlastným volume) z jedného obrazu; líšia sa len NODE_ID a PEERS.
@@ -11,7 +12,7 @@ Spustené: 2026-12-06 20:10:17
 
 ━━ Krok 2/10 – Vytvorenie záznamu na A a overenie replikácie na B a C
    Zápis ide len do lokálnej DB uzla A + outboxu; worker ho do ~2 s doručí ostatným.
-   vytvorené na A: T1 ae08b4b1-6020-4a10-bdf3-1f1ce9fb8b13, T0 f6606e81-b472-4224-ab30-0c1d516c6bd7 (T0 zmažeme v kroku 4)
+   vytvorené na A: T1 51d7b11d-5bb0-422a-85b1-ed51472d3314, T0 79754ab1-3312-44d6-81ad-fc5a205e38a7 (T0 zmažeme v kroku 4)
    PASS T1 je na B (verzia 1)
    PASS T1 je na C (verzia 1)
    PASS T0 je na B (verzia 1)
@@ -27,13 +28,13 @@ Spustené: 2026-12-06 20:10:17
 
 ━━ Krok 4/10 – Rozdielne údaje na A aj B počas výpadku
    A: nový záznam, úprava T1 (v2) a zmazanie T0. B: vlastný nový záznam a pokus upraviť cudzí T1 (403). Každý uzol pracuje len s lokálnou DB.
-   PASS A: úprava záznamu ae08b4b1-6020-4a10-bdf3-1f1ce9fb8b13 -> verzia 2 (HTTP 200)
-   PASS A: zmazanie f6606e81-b472-4224-ab30-0c1d516c6bd7 -> tombstone, verzia 2 (HTTP 200)
-   PASS A už f6606e81-b472-4224-ab30-0c1d516c6bd7 nevracia (404)
-   B: PUT cudzieho záznamu ae08b4b1-6020-4a10-bdf3-1f1ce9fb8b13 (vlastník A) -> HTTP 403: Požiadavku môže meniť len uzol, ktorý ju vytvoril (nie B)
+   PASS A: úprava záznamu 51d7b11d-5bb0-422a-85b1-ed51472d3314 -> verzia 2 (HTTP 200)
+   PASS A: zmazanie 79754ab1-3312-44d6-81ad-fc5a205e38a7 -> tombstone, verzia 2 (HTTP 200)
+   PASS A už 79754ab1-3312-44d6-81ad-fc5a205e38a7 nevracia (404)
+   B: PUT cudzieho záznamu 51d7b11d-5bb0-422a-85b1-ed51472d3314 (vlastník A) -> HTTP 403: Požiadavku môže meniť len uzol, ktorý ju vytvoril (nie B)
    PASS pravidlo vlastníka: B nesmie meniť záznam uzla A (403)
-   PASS B stále vidí f6606e81-b472-4224-ab30-0c1d516c6bd7 v1 (zmazanie k nemu ešte nedorazilo)
-   A vytvoril be759591-21ae-40f4-9a8a-c713775786c3, B vytvoril 4716c869-e067-4e2a-8e3e-e1aa0165bdcd
+   PASS B stále vidí 79754ab1-3312-44d6-81ad-fc5a205e38a7 v1 (zmazanie k nemu ešte nedorazilo)
+   A vytvoril e2fc07ff-b94f-4b19-986f-62ac6d5610b7, B vytvoril 079af89e-7fec-4f6c-a597-73cbc8492d34
    PASS B ukladá lokálne: vidí svoj záznam
    PASS A zatiaľ nevidí záznam z B (nie je spojenie)
    PASS B zatiaľ nevidí nový záznam z A
@@ -55,7 +56,7 @@ Spustené: 2026-12-06 20:10:17
    PASS B: GET /api/tickets hneď po reštarte DB -> 200 (HTTP 200)
    PASS čakajúce operácie B sú rovnaké pred (2) a po (2) reštarte
    PASS B je po reštarte stále odpojený (A ho vidí offline)
-   PASS B drží záznam 4716c869-e067-4e2a-8e3e-e1aa0165bdcd aj po reštarte
+   PASS B drží záznam 079af89e-7fec-4f6c-a597-73cbc8492d34 aj po reštarte
    => krok PASS
 
 ━━ Krok 6/10 – Obnovenie spojenia
@@ -68,14 +69,14 @@ Spustené: 2026-12-06 20:10:17
    Worker po obnovení sám doručí čakajúce operácie (opakuje s oneskorením max. 10 s). Čakáme na zhodu manifestov.
    PASS manifest_hash je rovnaký na A, B aj C
    zhoda po ~4 s
-   PASS B má záznam be759591-21ae-40f4-9a8a-c713775786c3 z A (v1)
-   PASS B má upravený ae08b4b1-6020-4a10-bdf3-1f1ce9fb8b13 (v2)
-   PASS A má záznam 4716c869-e067-4e2a-8e3e-e1aa0165bdcd z B (v1)
-   PASS C má záznam 4716c869-e067-4e2a-8e3e-e1aa0165bdcd z B (v1)
-   PASS C má upravený ae08b4b1-6020-4a10-bdf3-1f1ce9fb8b13 (v2)
-   PASS uzol A: f6606e81-b472-4224-ab30-0c1d516c6bd7 je zmazaný (GET -> 404) a v manifeste je tombstone, verzia 2
-   PASS uzol B: f6606e81-b472-4224-ab30-0c1d516c6bd7 je zmazaný (GET -> 404) a v manifeste je tombstone, verzia 2
-   PASS uzol C: f6606e81-b472-4224-ab30-0c1d516c6bd7 je zmazaný (GET -> 404) a v manifeste je tombstone, verzia 2
+   PASS B má záznam e2fc07ff-b94f-4b19-986f-62ac6d5610b7 z A (v1)
+   PASS B má upravený 51d7b11d-5bb0-422a-85b1-ed51472d3314 (v2)
+   PASS A má záznam 079af89e-7fec-4f6c-a597-73cbc8492d34 z B (v1)
+   PASS C má záznam 079af89e-7fec-4f6c-a597-73cbc8492d34 z B (v1)
+   PASS C má upravený 51d7b11d-5bb0-422a-85b1-ed51472d3314 (v2)
+   PASS uzol A: 79754ab1-3312-44d6-81ad-fc5a205e38a7 je zmazaný (GET -> 404) a v manifeste je tombstone, verzia 2
+   PASS uzol B: 79754ab1-3312-44d6-81ad-fc5a205e38a7 je zmazaný (GET -> 404) a v manifeste je tombstone, verzia 2
+   PASS uzol C: 79754ab1-3312-44d6-81ad-fc5a205e38a7 je zmazaný (GET -> 404) a v manifeste je tombstone, verzia 2
    PASS outbox všetkých uzlov je prázdny (všetko potvrdené)
    => krok PASS
 
@@ -91,29 +92,29 @@ Spustené: 2026-12-06 20:10:17
    PASS kolo 2, uzol C: sync HTTP 200 (poslané 0, potvrdené 0)
    PASS A poslal operácie znova a peeri ich potvrdili (10 z 10)
    PASS outbox A je znova prázdny
-   PASS inbox B/C sa nezväčšil (duplicity ignorované): 296/304 -> 296/304
+   PASS inbox B/C sa nezväčšil (duplicity ignorované): 367/376 -> 367/376
    PASS počty záznamov a hashe sa nezmenili
    PASS uzol A: každé ID je v manifeste práve raz
    PASS uzol B: každé ID je v manifeste práve raz
    PASS uzol C: každé ID je v manifeste práve raz
-   PASS zmazaný f6606e81-b472-4224-ab30-0c1d516c6bd7 sa opakovaným doručením neobnovil
+   PASS zmazaný 79754ab1-3312-44d6-81ad-fc5a205e38a7 sa opakovaným doručením neobnovil
    => krok PASS
 
 ━━ Krok 9/10 – Porovnanie manifestov, počtov, ID, verzií a kontrolných súčtov
    Manifest = zoznam (ID, pôvod, verzia, tombstone, checksum) + manifest_hash. Zhodné uzly majú zhodný hash.
 
    uzol      spolu aktívne  zmazané   manifest_hash
-   A           219      182        37   494d78653114
-   B           219      182        37   494d78653114
-   C           219      182        37   494d78653114
+   A           271      225        46   18fef276e8fb
+   B           271      225        46   18fef276e8fb
+   C           271      225        46   18fef276e8fb
 
    ID                                     pôvod A      B      C      checksum
-   f6606e81-b472-4224-ab30-0c1d516c6bd7   A      v2 T   v2 T   v2 T   zhodný
-   ae08b4b1-6020-4a10-bdf3-1f1ce9fb8b13   A      v2     v2     v2     zhodný
-   be759591-21ae-40f4-9a8a-c713775786c3   A      v1     v1     v1     zhodný
-   4716c869-e067-4e2a-8e3e-e1aa0165bdcd   B      v1     v1     v1     zhodný
-   (zobrazené len záznamy tohto behu; všetkých 219 záznamov je zahrnutých v hashi)
-   PASS manifest_hash A = B = C (494d78653114)
+   79754ab1-3312-44d6-81ad-fc5a205e38a7   A      v2 T   v2 T   v2 T   zhodný
+   51d7b11d-5bb0-422a-85b1-ed51472d3314   A      v2     v2     v2     zhodný
+   e2fc07ff-b94f-4b19-986f-62ac6d5610b7   A      v1     v1     v1     zhodný
+   079af89e-7fec-4f6c-a597-73cbc8492d34   B      v1     v1     v1     zhodný
+   (zobrazené len záznamy tohto behu; všetkých 271 záznamov je zahrnutých v hashi)
+   PASS manifest_hash A = B = C (18fef276e8fb)
    PASS uzol A: prepočítané checksumy zodpovedajú uloženým (checksum_errors je prázdne)
    PASS uzol B: prepočítané checksumy zodpovedajú uloženým (checksum_errors je prázdne)
    PASS uzol C: prepočítané checksumy zodpovedajú uloženým (checksum_errors je prázdne)
@@ -124,9 +125,9 @@ Spustené: 2026-12-06 20:10:17
    reštart: docker compose restart node-b-api node-b-db node-b-worker
    PASS reštart uzla B prebehol
    PASS B je po reštarte znova zdravý
-   hash B pred reštartom 494d78653114, po reštarte 494d78653114
+   hash B pred reštartom 18fef276e8fb, po reštarte 18fef276e8fb
    PASS manifest_hash B sa po reštarte nezmenil
-   PASS záznam 4716c869-e067-4e2a-8e3e-e1aa0165bdcd vytvorený počas výpadku na B stále existuje
+   PASS záznam 079af89e-7fec-4f6c-a597-73cbc8492d34 vytvorený počas výpadku na B stále existuje
    PASS A, B aj C majú stále rovnaký hash
    => krok PASS
 

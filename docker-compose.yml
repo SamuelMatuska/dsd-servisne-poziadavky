@@ -7,6 +7,7 @@
 #   net_a|b|c    – interná sieť uzla (api <-> db); db nie je dostupná z iných uzlov
 
 x-api: &api
+  image: dsd-app:local  # jeden spoločný obraz pre api aj worker všetkých uzlov
   build: .
   restart: unless-stopped
   healthcheck:
@@ -17,6 +18,7 @@ x-api: &api
     start_period: 5s
 
 x-worker: &worker
+  image: dsd-app:local
   build: .
   command: ["python", "-m", "app.worker"]
   init: true  # PID 1 = tini: preposiela SIGTERM workeru, takže `stop`/`kill 1` neodkladá 10 s a kontajner sa hneď obnoví

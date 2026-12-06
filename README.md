@@ -8,7 +8,7 @@ databázu s vlastným volume. Zmena na ktoromkoľvek uzle sa automaticky repliku
 pracuje ďalej lokálne a po pripojení sa dorovná. Beží na jednom počítači (Docker Compose) aj na troch VM (Docker Swarm).
 
 Ťahák na obhajobu (čo povedať, otázky a odpovede): [docs/obhajoba.md](docs/obhajoba.md).
-Návrh a rozhodnutia: [docs/superpowers/specs/2026-10-24-dsd-servisne-poziadavky-design.md](docs/superpowers/specs/2026-10-24-dsd-servisne-poziadavky-design.md).
+Návrh a rozhodnutia: [docs/superpowers/specs/2026-10-24-dsd-servisne-poziadavky-design.md](docs/superpowers/specs/2026-10-24-dsd-servisne-poziadavky-design.md) (len v git repozitári, nie je súčasťou odovzdaného ZIP-u).
 
 ## Architektúra
 
@@ -207,7 +207,7 @@ skončí s kódom 1. Dáta nemaže, a ak by skončil uprostred výpadku, uzol B 
 | Sieť | sieť `cluster` (medziuzlová) a `net_a|b|c` (interná); na VM overlay sieť v [deploy/stack.yml](deploy/stack.yml) | `docker network ls`; výpadok `partition.sh cut b` |
 | Nasadenie | Compose (1 host), Swarm stack + [deploy/deploy.sh](deploy/deploy.sh) (3 VM), [deploy/vms.sh](deploy/vms.sh) | `deploy/deploy.sh`, `docker stack services dsd` |
 | Health checks | `/health` (api), `pg_isready` (db), heartbeat súbor (worker) v compose aj stack.yml; `depends_on: service_healthy` | `docker compose ps` ukazuje `(healthy)` |
-| Obnova kontajnerov | `restart: unless-stopped` (Compose), `restart_policy: any` (Swarm); worker aj api počkajú na DB v `init_schema`; worker má `init: true` (rýchle ukončenie) | Compose: `docker compose exec node-b-api python -c "import os,signal; os.kill(1, signal.SIGTERM)"` (rovnako `node-b-worker`) a `docker compose ps`; Swarm: `docker kill` kontajnera (úlohu nahradí Swarm); alebo `scripts/demo.sh --recovery`, demo krok 10. Pozor: `docker kill` v Compose kontajner **neobnoví**, `unless-stopped` ho berie ako ručné zastavenie |
+| Obnova kontajnerov | `restart: unless-stopped` (Compose), `restart_policy: any` (Swarm); worker aj api počkajú na DB v `init_schema`; worker má `init: true` (rýchle ukončenie) | Compose: `docker compose exec node-b-api python -c "import os,signal; os.kill(1, signal.SIGTERM)"` (rovnako `node-b-worker`) a `docker compose ps`; Swarm: `docker kill` kontajnera (úlohu nahradí Swarm); alebo `scripts/demo.sh --recovery` (doplnok mimo 10 krokov). Pozor: `docker kill` v Compose kontajner **neobnoví**, `unless-stopped` ho berie ako ručné zastavenie |
 
 ### Variant 2: minimálne požiadavky
 

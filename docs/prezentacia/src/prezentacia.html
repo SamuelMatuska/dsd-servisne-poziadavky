@@ -118,7 +118,7 @@
     <span class="card" style="padding:10px 16px">lokálna práca na A aj B</span><span style="align-self:center">→</span>
     <span class="card" style="padding:10px 16px">sync bezpečne zlyhá</span><span style="align-self:center">→</span>
     <span class="card" style="padding:10px 16px">pripojenie</span><span style="align-self:center">→</span>
-    <span class="card" style="padding:10px 16px">zhoda za ~4 s</span>
+    <span class="card" style="padding:10px 16px">zhoda za ~4 s (Compose)</span>
   </div>
   <div class="num">6</div>
 </section>
@@ -137,9 +137,9 @@
     </div>
     <pre style="margin:0;background:var(--night);color:#dfe7f3;border-radius:16px;padding:26px 28px;font-family:var(--mono);font-size:18px;line-height:1.75"><span style="color:#8fa0b8">$ scripts/demo.sh   # krok 9</span>
 uzol  spolu  aktívne  zmazané  hash
-<span style="color:#7aa7ff">A</span>     219    182      37       494d78653114
-<span style="color:#ffa565">B</span>     219    182      37       494d78653114
-<span style="color:#5fd68a">C</span>     219    182      37       494d78653114
+<span style="color:#7aa7ff">A</span>     271    225      46       18fef276e8fb
+<span style="color:#ffa565">B</span>     271    225      46       18fef276e8fb
+<span style="color:#5fd68a">C</span>     271    225      46       18fef276e8fb
 
 <span style="color:#5fd68a">PASS manifest_hash A = B = C
 PASS checksum_errors je prázdne</span></pre>
@@ -169,7 +169,7 @@ PASS checksum_errors je prázdne</span></pre>
     <div class="card" style="text-align:left"><div style="font-size:76px;font-weight:800;color:var(--a);line-height:1">10/10</div><p style="margin-top:10px">krokov jednotného testu lokálne (Compose)</p></div>
     <div class="card"><div style="font-size:76px;font-weight:800;color:var(--b);line-height:1">10/10</div><p style="margin-top:10px">krokov na 3 VM v Docker Swarme</p></div>
     <div class="card"><div style="font-size:76px;font-weight:800;color:var(--c);line-height:1">60</div><p style="margin-top:10px">automatických testov, všetky prechádzajú</p></div>
-    <div class="card"><div style="font-size:76px;font-weight:800;color:var(--ink);line-height:1">~4 s</div><p style="margin-top:10px">replikácia aj dorovnanie po výpadku</p></div>
+    <div class="card"><div style="font-size:76px;font-weight:800;color:var(--ink);line-height:1">~4 s</div><p style="margin-top:10px">replikácia aj dorovnanie po výpadku (Compose); na 3 VM ~1 s a ~9 s</p></div>
   </div>
   <p class="lead" style="margin-top:34px">Testy pokrývajú replikáciu, idempotenciu, nesprávne poradie, tombstone, pravidlo vlastníka (403), zlý token (401), zlý checksum, bezpečné zlyhanie sync (503) a reštart databázy. Navyše: pád procesu api a workera, kontajner sa sám obnoví.</p>
   <div class="num">9</div>
