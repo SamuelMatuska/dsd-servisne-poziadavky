@@ -360,7 +360,12 @@ container_stamp() { # api|worker -> identifikátor aktuálnej inštancie kontajn
 }
 kill_container() { # api|worker
   if [[ $MODE == vm ]]; then limactl shell dsd-b -- sudo docker kill "$(container_stamp "$1")" </dev/null >/dev/null
-  else docker compose exec -T "node-b-$1" python -c 'import os,signal; os.kill(1, signal.SIGTERM)'; fi
+  else
+    # Pri workeri (init: true) tini skončí hneď a Docker zruší aj tento exec -> kód 137/143 = proces zabitý spolu s kontajnerom.
+    local rc=0
+    docker compose exec -T "node-b-$1" python -c 'import os,signal; os.kill(1, signal.SIGTERM)' || rc=$?
+    [[ $rc == 0 || $rc == 137 || $rc == 143 ]]
+  fi
 }
 replaced() { local now; now=$(container_stamp "$1"); [[ -n $now && $now != "$2" ]]; }  # api|worker predošlý-identifikátor
 if [[ $RECOVERY == 1 ]]; then
