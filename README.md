@@ -7,8 +7,7 @@ Tri rovnocenné uzly **A, B, C** bežia z jedného obrazu a líšia sa len preme
 databázu s vlastným volume. Zmena na ktoromkoľvek uzle sa automaticky replikuje na ostatné; keď sa uzol odpojí,
 pracuje ďalej lokálne a po pripojení sa dorovná. Beží na jednom počítači (Docker Compose) aj na troch VM (Docker Swarm).
 
-Ťahák na obhajobu (čo povedať, otázky a odpovede): [docs/obhajoba.md](docs/obhajoba.md).
-Návrh a rozhodnutia: [docs/superpowers/specs/2026-10-24-dsd-servisne-poziadavky-design.md](docs/superpowers/specs/2026-10-24-dsd-servisne-poziadavky-design.md) (len v git repozitári, nie je súčasťou odovzdaného ZIP-u).
+Dokumentácia: [docs/dokumentacia/Dokumentacia_DT1_servisne_poziadavky.docx](docs/dokumentacia/Dokumentacia_DT1_servisne_poziadavky.docx).
 
 ## Architektúra
 
@@ -191,7 +190,7 @@ skončí s kódom 1. Dáta nemaže, a ak by skončil uprostred výpadku, uzol B 
 | Tri uzly s vlastnou perzistenciou | 5 | [docker-compose.yml](docker-compose.yml): `node-a|b|c-db` s volumes `db_a|b|c`; [deploy/stack.yml](deploy/stack.yml) | `docker compose ps`, `docker volume ls`; demo kroky 1 a 10 |
 | Replikácia počas normálnej prevádzky | 7 | [app/replication.py](app/replication.py) (`push_to_peer`, `apply_ops`), [app/worker.py](app/worker.py), `POST /internal/replicate`, `POST /api/sync` | zápis na A sa objaví na B a C do ~2 s; demo krok 2 |
 | Jedinečné ID, pôvod záznamu a integrita | 2 | UUID a `origin_node` v [app/tickets.py](app/tickets.py), `checksum` a manifest v [app/integrity.py](app/integrity.py), `GET /api/manifest` | demo krok 9 (hashe, verzie, checksumy) |
-| Dokumentácia, nasadenie a prezentácia | 3 | tento README, [docs/obhajoba.md](docs/obhajoba.md), [scripts/demo.sh](scripts/demo.sh), [deploy/](deploy) | `scripts/demo.sh --pause` |
+| Dokumentácia, nasadenie a prezentácia | 3 | tento README, [docs/dokumentacia/](docs/dokumentacia), [scripts/demo.sh](scripts/demo.sh), [deploy/](deploy) | `scripts/demo.sh --pause` |
 | **Základ spolu** | **20** | | |
 | Autonómna práca počas výpadku | 4 | zápis ide vždy do lokálnej DB ([app/tickets.py](app/tickets.py)), replikácia je asynchrónna; [scripts/partition.sh](scripts/partition.sh), [deploy/partition-vm.sh](deploy/partition-vm.sh) | demo kroky 3–4 (B ďalej vytvára záznamy) |
 | Trvalá evidencia neodoslaných operácií | 4 | tabuľky `outbox` a `outbox_delivery` v Postgrese na volume ([app/schema.sql](app/schema.sql)), zápis v jednej transakcii so zmenou | demo kroky 4, 5 (reštart db a workera počas výpadku, počet čakajúcich rovnaký); stavový panel ukazuje čakajúce operácie |
@@ -250,5 +249,5 @@ tests/          pytest (checksum, manifest, API, replikácia, UI)
 scripts/        demo.sh (scenár obhajoby), partition.sh (výpadok uzla na 1 hoste)
 deploy/         3 VM: vms.sh, deploy.sh, stack.yml, partition-vm.sh
 docker-compose.yml, Dockerfile
-docs/           ťahák na obhajobu, návrh a plán
+docs/           dokumentácia (docx) a výstupy testov a dema
 ```

@@ -621,7 +621,7 @@ else:
       "overlay prevádzky (UDP 4789) firewallom na VM `dsd-b`.")
 P("Dôkaz, že uzly bežia na troch rôznych hostiteľoch, je v kroku 1 výstupu `demo-vm-vystup.txt`: `docker node ls` "
   "(3 uzly Swarmu) a `docker stack ps dsd` (stĺpec NODE: uzol A na `lima-dsd-a`, B na `lima-dsd-b`, C na `lima-dsd-c`). "
-  "Na obhajobe ho doplníme naživo cez `limactl list` a hostname, jadro a IP adresu každej VM (postup v `docs/obhajoba.md`).")
+  "Na obhajobe ho doplníme naživo cez `limactl list` a hostname, jadro a IP adresu každej VM.")
 
 # 10 --------------------------------------------------------------
 H1("10. Záver")
