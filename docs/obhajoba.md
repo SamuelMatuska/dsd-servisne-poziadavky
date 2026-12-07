@@ -37,6 +37,8 @@ Na VM porty 18001/18002/18003 a Dozzle 19999. Dáta zo skúšky nevadia, skript 
 
 ## Scenár (`scripts/demo.sh --pause`, v Enter-och medzi krokmi)
 
+Skript pri každej akcii vypíše modrý riadok `$ …` s príkazom, ktorý práve posiela (curl na API, docker, psql). Keď sa vyučujúci spýta, čo sa deje, prečítaj ho; dá sa skopírovať a pustiť ručne.
+
 **Krok 1 – Spustenie uzlov A, B, C** (Študent 2)
 Povieme: „Tri uzly z jedného obrazu, líšia sa len `NODE_ID` a `PEERS`. Každý má api, worker a databázu s vlastným volume;
 všetko má healthcheck, preto `docker compose ps` ukazuje healthy.“ Ukážeme `/status`: tri uzly online.
